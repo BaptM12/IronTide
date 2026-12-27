@@ -234,19 +234,20 @@ export class MapRenderer {
       } else if (engine.phase === 'PLAYING' && buildMode !== null) {
         const check = engine.canPlacePlayerBuilding(buildMode, hoverCell.x, hoverCell.y);
         const valid = check.ok;
+        const previewRadius =
+          buildMode === BuildingType.FORT
+            ? ECONOMY.FORT.defenseRadius
+            : buildMode === BuildingType.RADAR
+              ? ECONOMY.RADAR.revealRadius
+              : ECONOMY.MIN_BUILDING_SPACING;
+
         ctx.beginPath();
-        ctx.arc(
-          hoverCell.x + 0.5,
-          hoverCell.y + 0.5,
-          ECONOMY.MIN_BUILDING_SPACING,
-          0,
-          Math.PI * 2
-        );
-        ctx.fillStyle = valid ? 'rgba(52, 211, 153, 0.18)' : 'rgba(248, 113, 113, 0.20)';
+        ctx.arc(hoverCell.x + 0.5, hoverCell.y + 0.5, previewRadius, 0, Math.PI * 2);
+        ctx.fillStyle = valid ? 'rgba(52, 211, 153, 0.14)' : 'rgba(248, 113, 113, 0.16)';
         ctx.fill();
         ctx.strokeStyle = valid ? 'rgba(52, 211, 153, 0.85)' : 'rgba(248, 113, 113, 0.85)';
-        ctx.lineWidth = Math.max(0.6, 1.5 / camera.zoom);
-        ctx.setLineDash([2, 2]);
+        ctx.lineWidth = Math.max(0.6, 1.4 / camera.zoom);
+        ctx.setLineDash([3, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
       } else if (engine.phase === 'PLAYING' && !isWater) {
@@ -263,6 +264,7 @@ export class MapRenderer {
     ctx.restore();
 
     if (showOverlays && engine.phase !== 'SPAWN') {
+      this.renderRadarSweeps(ctx, camera, engine, nowMs);
       this.renderBuildings(ctx, camera, engine);
       this.renderBuildingEffects(ctx, camera, engine);
       if (engine.phase === 'PLAYING' && buildMode !== null && hoverCell) {
@@ -390,6 +392,44 @@ export class MapRenderer {
     }
   }
 
+  private renderRadarSweeps(
+    ctx: CanvasRenderingContext2D,
+    camera: Camera,
+    engine: GameEngine,
+    nowMs: number
+  ): void {
+    const buildings = engine.economy.buildings;
+    const sweepAngle = (nowMs * 0.0012) % (Math.PI * 2);
+
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (b.type !== BuildingType.RADAR || b.ownerId !== engine.playerFactionId) continue;
+
+      const pos = camera.worldToScreen(b.x + 0.5, b.y + 0.5);
+      const rPx = ECONOMY.RADAR.revealRadius * camera.zoom;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.045)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([6, 6]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Rotating radar sweep wedge
+      ctx.beginPath();
+      ctx.moveTo(pos.x, pos.y);
+      ctx.arc(pos.x, pos.y, rPx, sweepAngle - 0.35, sweepAngle);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.12)';
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
   private drawFactoryIcon(
     ctx: CanvasRenderingContext2D,
     sx: number,
@@ -417,7 +457,14 @@ export class MapRenderer {
     ctx.quadraticCurveTo(-s, -s, -s + r, -s);
     ctx.closePath();
 
-    ctx.fillStyle = type === BuildingType.CIV_FACTORY ? 'rgba(28, 25, 16, 0.92)' : 'rgba(28, 16, 20, 0.92)';
+    ctx.fillStyle =
+      type === BuildingType.CIV_FACTORY
+        ? 'rgba(28, 25, 16, 0.92)'
+        : type === BuildingType.MIL_FACTORY
+          ? 'rgba(28, 16, 20, 0.92)'
+          : type === BuildingType.FORT
+            ? 'rgba(22, 28, 38, 0.94)'
+            : 'rgba(12, 28, 36, 0.94)';
     ctx.fill();
     ctx.lineWidth = Math.max(1.2, halfSize * 0.22);
     ctx.strokeStyle = borderColor;
@@ -442,6 +489,33 @@ export class MapRenderer {
       ctx.fillStyle = '#fee2e2';
       ctx.fillRect(-p * 0.65, p * 0.2, p * 0.4, p * 0.4);
       ctx.fillRect(-p * 0.1, p * 0.2, p * 0.4, p * 0.4);
+    } else if (type === BuildingType.FORT) {
+      // Bastion shield icon
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.moveTo(0, -p * 0.95);
+      ctx.lineTo(p * 0.9, -p * 0.45);
+      ctx.lineTo(p * 0.7, p * 0.45);
+      ctx.lineTo(0, p * 0.98);
+      ctx.lineTo(-p * 0.7, p * 0.45);
+      ctx.lineTo(-p * 0.9, -p * 0.45);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === BuildingType.RADAR) {
+      // Radar dish icon
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = Math.max(1.2, halfSize * 0.18);
+      ctx.beginPath();
+      ctx.arc(0, p * 0.15, p * 0.7, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p * 0.2);
+      ctx.lineTo(0, p * 0.92);
+      ctx.stroke();
+      ctx.fillStyle = '#a5f3fc';
+      ctx.beginPath();
+      ctx.arc(0, -p * 0.18, p * 0.22, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     ctx.restore();
@@ -473,9 +547,13 @@ export class MapRenderer {
       const borderColor =
         b.type === BuildingType.CIV_FACTORY
           ? '#fbbf24'
-          : owner && owner.isPlayer
-            ? '#f87171'
-            : '#fb7185';
+          : b.type === BuildingType.MIL_FACTORY
+            ? owner && owner.isPlayer
+              ? '#f87171'
+              : '#fb7185'
+            : b.type === BuildingType.FORT
+              ? '#cbd5e1'
+              : '#22d3ee';
       this.drawFactoryIcon(ctx, pos.x, pos.y, b.type, borderColor, halfSize, 0.96);
     }
   }
@@ -612,7 +690,10 @@ export class MapRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const factions = engine.factions;
+      const factions = engine.factions;
+    const viewer = engine.factionsById[engine.playerFactionId];
+    const showIntelBadge = Boolean(viewer && viewer.intelProductionUnlocked);
+
     for (let i = 0; i < factions.length; i++) {
       const f = factions[i];
       if (!f.alive || f.tileCount < 20) continue;
@@ -650,6 +731,22 @@ export class MapRenderer {
         ctx.strokeText(troopText, screenPos.x, screenPos.y + fontSize * 0.52);
         ctx.fillStyle = '#e2e8f0';
         ctx.fillText(troopText, screenPos.x, screenPos.y + fontSize * 0.52);
+
+        if (showIntelBadge && !f.isPlayer) {
+          const dom =
+            f.sliders.air >= f.sliders.ground && f.sliders.air >= f.sliders.aa
+              ? { tag: 'AIR', col: '#38bdf8' }
+              : f.sliders.aa >= f.sliders.ground && f.sliders.aa >= f.sliders.air
+                ? { tag: 'AA', col: '#34d399' }
+                : { tag: 'TER', col: '#fbbf24' };
+          ctx.font = '700 8px "JetBrains Mono", ui-monospace, monospace';
+          ctx.lineWidth = 2.2;
+          ctx.strokeStyle = 'rgba(9,14,26,0.9)';
+          ctx.strokeText(dom.tag, screenPos.x, screenPos.y + fontSize * 1.38);
+          ctx.fillStyle = dom.col;
+          ctx.fillText(dom.tag, screenPos.x, screenPos.y + fontSize * 1.38);
+          ctx.strokeStyle = 'rgba(9, 14, 26, 0.88)';
+        }
       } else {
         const troopText = formatTroops(f.troops);
         ctx.font = `700 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;

@@ -1,9 +1,22 @@
-import { useEffect, useRef } from 'react';
-import { BuildingType, MAP_HEIGHT, MAP_WIDTH, TICK_MS, type BuildingTypeId } from '../config/balance';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import {
+  BuildingType,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  TICK_MS,
+  type BuildingTypeId,
+  type TechCategory,
+} from '../config/balance';
 import type { GameEngine } from '../engine/GameEngine';
 import type { ActionResult, EngineSoundEvent, TileHoverInfo } from '../engine/types';
 import { Camera } from '../renderer/Camera';
 import { MapRenderer } from '../renderer/MapRenderer';
+
+export interface GameCanvasHandle {
+  zoomIn: () => void;
+  zoomOut: () => void;
+  resetView: () => void;
+}
 
 interface GameCanvasProps {
   engine: GameEngine;
@@ -17,6 +30,7 @@ interface GameCanvasProps {
   onFps: (fps: number) => void;
   onAttackRatioShortcut: (ratio: number) => void;
   onBuildModeShortcut: (mode: BuildingTypeId | null) => void;
+  onOpenTechShortcut: (tab: TechCategory) => void;
   onMapAttack: (worldX: number, worldY: number, ratio: number) => ActionResult;
   onPlaceBuilding: (type: BuildingTypeId, worldX: number, worldY: number) => ActionResult;
   onSoundEvents: (events: EngineSoundEvent[], inCombat: boolean) => void;
@@ -25,26 +39,44 @@ interface GameCanvasProps {
 const DRAG_THRESHOLD_PX = 6;
 const MAX_TICKS_PER_FRAME = 3;
 
-export function GameCanvas({
-  engine,
-  attackRatio,
-  buildMode,
-  resetSignal,
-  showOverlays = true,
-  onSnapshot,
-  onHoverTile,
-  onActionResult,
-  onFps,
-  onAttackRatioShortcut,
-  onBuildModeShortcut,
-  onMapAttack,
-  onPlaceBuilding,
-  onSoundEvents,
-}: GameCanvasProps) {
+export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function GameCanvas(
+  {
+    engine,
+    attackRatio,
+    buildMode,
+    resetSignal,
+    showOverlays = true,
+    onSnapshot,
+    onHoverTile,
+    onActionResult,
+    onFps,
+    onAttackRatioShortcut,
+    onBuildModeShortcut,
+    onOpenTechShortcut,
+    onMapAttack,
+    onPlaceBuilding,
+    onSoundEvents,
+  },
+  ref
+) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraRef = useRef<Camera>(new Camera());
   const rendererRef = useRef<MapRenderer | null>(null);
   const hoverCellRef = useRef<{ x: number; y: number } | null>(null);
+
+  useImperativeHandle(ref, () => ({
+    zoomIn: () => {
+      const cam = cameraRef.current;
+      cam.zoomAt(cam.viewportW * 0.5, cam.viewportH * 0.5, 1.25, MAP_WIDTH, MAP_HEIGHT);
+    },
+    zoomOut: () => {
+      const cam = cameraRef.current;
+      cam.zoomAt(cam.viewportW * 0.5, cam.viewportH * 0.5, 0.8, MAP_WIDTH, MAP_HEIGHT);
+    },
+    resetView: () => {
+      cameraRef.current.fitToMap(MAP_WIDTH, MAP_HEIGHT);
+    },
+  }));
 
   const attackRatioRef = useRef(attackRatio);
   attackRatioRef.current = attackRatio;
@@ -64,6 +96,8 @@ export function GameCanvas({
   onShortcutRef.current = onAttackRatioShortcut;
   const onBuildShortcutRef = useRef(onBuildModeShortcut);
   onBuildShortcutRef.current = onBuildModeShortcut;
+  const onTechShortcutRef = useRef(onOpenTechShortcut);
+  onTechShortcutRef.current = onOpenTechShortcut;
   const onMapAttackRef = useRef(onMapAttack);
   onMapAttackRef.current = onMapAttack;
   const onPlaceBuildingRef = useRef(onPlaceBuilding);
@@ -121,6 +155,18 @@ export function GameCanvas({
         onBuildShortcutRef.current(
           buildModeRef.current === BuildingType.MIL_FACTORY ? null : BuildingType.MIL_FACTORY
         );
+      } else if (k === 'f') {
+        onBuildShortcutRef.current(
+          buildModeRef.current === BuildingType.FORT ? null : BuildingType.FORT
+        );
+      } else if (k === 'v') {
+        onBuildShortcutRef.current(
+          buildModeRef.current === BuildingType.RADAR ? null : BuildingType.RADAR
+        );
+      } else if (k === 't') {
+        onTechShortcutRef.current('military');
+      } else if (k === 'y') {
+        onTechShortcutRef.current('civilian');
       } else if (k === 'escape') {
         onBuildShortcutRef.current(null);
       } else if (k === 'r') {
@@ -345,4 +391,4 @@ export function GameCanvas({
       className="fixed inset-0 h-full w-full block touch-none"
     />
   );
-}
+});

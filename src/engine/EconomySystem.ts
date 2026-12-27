@@ -16,6 +16,7 @@ import type {
   ProductionLine,
   ProductionLocks,
   ProductionSliders,
+  StockToggles,
 } from './types';
 
 const LINES: readonly ProductionLine[] = ['ground', 'air', 'aa'];
@@ -25,18 +26,36 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 /**
- * Progressive factory pricing formula from SPEC.md:
- * baseCost * (1 + 0.12 * existingCount)
+ * Progressive building pricing formula from SPEC.md:
+ * baseCost * (1 + scaling * existingCount) * costMult
  */
-export function computeFactoryCost(type: BuildingTypeId, existingCount: number): number {
+export function computeFactoryCost(
+  type: BuildingTypeId,
+  existingCount: number,
+  costMult = 1
+): number {
   if (type === BuildingType.CIV_FACTORY) {
     return Math.round(
-      ECONOMY.CIV_FACTORY.baseCost * (1 + ECONOMY.CIV_FACTORY.costScaling * existingCount)
+      ECONOMY.CIV_FACTORY.baseCost *
+        (1 + ECONOMY.CIV_FACTORY.costScaling * existingCount) *
+        costMult
     );
   }
   if (type === BuildingType.MIL_FACTORY) {
     return Math.round(
-      ECONOMY.MIL_FACTORY.baseCost * (1 + ECONOMY.MIL_FACTORY.costScaling * existingCount)
+      ECONOMY.MIL_FACTORY.baseCost *
+        (1 + ECONOMY.MIL_FACTORY.costScaling * existingCount) *
+        costMult
+    );
+  }
+  if (type === BuildingType.FORT) {
+    return Math.round(
+      ECONOMY.FORT.baseCost * (1 + ECONOMY.FORT.costScaling * existingCount)
+    );
+  }
+  if (type === BuildingType.RADAR) {
+    return Math.round(
+      ECONOMY.RADAR.baseCost * (1 + ECONOMY.RADAR.costScaling * existingCount)
     );
   }
   return Infinity;
@@ -45,56 +64,59 @@ export function computeFactoryCost(type: BuildingTypeId, existingCount: number):
 export function getBuildingLabel(type: BuildingTypeId): string | null {
   if (type === BuildingType.CIV_FACTORY) return ECONOMY.CIV_FACTORY.label;
   if (type === BuildingType.MIL_FACTORY) return ECONOMY.MIL_FACTORY.label;
+  if (type === BuildingType.FORT) return ECONOMY.FORT.label;
+  if (type === BuildingType.RADAR) return ECONOMY.RADAR.label;
   return null;
 }
 
 /**
  * Rebalances the 3 interdependent production sliders so their integer sum is ALWAYS strictly 100.
- * Respects optional lock flags.
+ * Respects locks and optional unlocked lines (locked/unresearched lines stay at 0).
  */
 export function rebalanceSliders(
   current: ProductionSliders,
   locks: ProductionLocks,
   changedLine: ProductionLine,
-  rawTarget: number
+  rawTarget: number,
+  unlocked?: StockToggles
 ): ProductionSliders {
-  if (locks[changedLine]) {
+  const isUnlocked = (l: ProductionLine) => (unlocked ? unlocked[l] : true);
+  if (locks[changedLine] || !isUnlocked(changedLine)) {
     return { ...current };
   }
 
   const others = LINES.filter((l) => l !== changedLine);
-  const unlockedOthers = others.filter((l) => !locks[l]);
-  const lockedOthers = others.filter((l) => locks[l]);
+  const fixedOthers = others.filter((l) => locks[l] || !isUnlocked(l));
+  const freeOthers = others.filter((l) => !locks[l] && isUnlocked(l));
 
-  // If both other lines are locked, nothing can move
-  if (unlockedOthers.length === 0) {
+  if (freeOthers.length === 0) {
     return { ...current };
   }
 
-  const lockedSum = lockedOthers.reduce((acc, l) => acc + current[l], 0);
-  const maxForChanged = Math.max(0, 100 - lockedSum);
+  const fixedSum = fixedOthers.reduce(
+    (acc, l) => acc + (isUnlocked(l) ? current[l] : 0),
+    0
+  );
+  const maxForChanged = Math.max(0, 100 - fixedSum);
   const newVal = clamp(Math.round(rawTarget), 0, maxForChanged);
-  const remaining = 100 - lockedSum - newVal;
+  const remaining = 100 - fixedSum - newVal;
 
   const result: ProductionSliders = { ...current, [changedLine]: newVal };
+  for (const l of others) {
+    if (!isUnlocked(l)) result[l] = 0;
+  }
 
-  if (unlockedOthers.length === 1) {
-    result[unlockedOthers[0]] = remaining;
+  if (freeOthers.length === 1) {
+    result[freeOthers[0]] = remaining;
     return result;
   }
 
-  // Two unlocked lines: adjust proportionally (or 50/50 if both were 0)
-  const [lineA, lineB] = unlockedOthers;
+  const [lineA, lineB] = freeOthers;
   const oldA = current[lineA];
   const oldB = current[lineB];
   const oldSum = oldA + oldB;
 
-  let newA: number;
-  if (oldSum <= 0) {
-    newA = Math.round(remaining * 0.5);
-  } else {
-    newA = Math.round((oldA / oldSum) * remaining);
-  }
+  let newA = oldSum <= 0 ? Math.round(remaining * 0.5) : Math.round((oldA / oldSum) * remaining);
   newA = clamp(newA, 0, remaining);
   const newB = remaining - newA;
 
@@ -103,9 +125,6 @@ export function rebalanceSliders(
   return result;
 }
 
-/**
- * Toggles a lock on one production line. Allows at most 1 locked line so the other 2 remain movable.
- */
 export function toggleSliderLock(locks: ProductionLocks, line: ProductionLine): ProductionLocks {
   if (locks[line]) {
     return { ground: false, air: false, aa: false };
@@ -117,36 +136,27 @@ export function toggleSliderLock(locks: ProductionLocks, line: ProductionLine): 
   };
 }
 
-/**
- * Light HOI4-style production efficiency reaction:
- * When a line's share increases, the added share starts at MIN (50%) efficiency,
- * pulling the line's efficiency down to the weighted average.
- * Keeping or lowering a share never penalizes efficiency.
- */
 export function applyEfficiencyOnSliderChange(
   oldSliders: ProductionSliders,
   newSliders: ProductionSliders,
   currentEff: ProductionEfficiency
 ): ProductionEfficiency {
   const next: ProductionEfficiency = { ...currentEff };
-
   for (let i = 0; i < LINES.length; i++) {
     const k = LINES[i];
     const oldPct = oldSliders[k];
     const newPct = newSliders[k];
     if (newPct > oldPct && newPct > 0) {
       const addedPct = newPct - oldPct;
-      const weighted =
-        (oldPct * currentEff[k] + addedPct * ECONOMY.EFFICIENCY.MIN) / newPct;
+      const weighted = (oldPct * currentEff[k] + addedPct * ECONOMY.EFFICIENCY.MIN) / newPct;
       next[k] = clamp(weighted, ECONOMY.EFFICIENCY.MIN, ECONOMY.EFFICIENCY.MAX);
     }
   }
-
   return next;
 }
 
 /**
- * Pure economic, industrial production, factory placement, and capture system (Phase 2).
+ * Pure economic, industrial production, factory/fort/radar placement, and capture system.
  */
 export class EconomySystem {
   readonly buildings: Building[] = [];
@@ -165,20 +175,23 @@ export class EconomySystem {
     const baseSliders = customSliders
       ? { ...customSliders }
       : { ...ECONOMY.DEFAULT_SLIDERS };
-    // Ensure initial sliders always sum to 100
     const sum = baseSliders.ground + baseSliders.air + baseSliders.aa;
     if (sum !== 100) {
       baseSliders.ground = 100 - baseSliders.air - baseSliders.aa;
     }
 
     faction.gold = ECONOMY.STARTING_GOLD;
-    faction.goldPerSec = ECONOMY.BASE_GOLD_PER_SEC + faction.tileCount * ECONOMY.GOLD_PER_TILE_PER_SEC;
+    faction.goldPerSec =
+      ECONOMY.BASE_GOLD_PER_SEC + faction.tileCount * ECONOMY.GOLD_PER_TILE_PER_SEC;
     faction.civCount = 0;
     faction.milCount = 0;
+    faction.fortCount = 0;
+    faction.radarCount = 0;
     faction.milCapacity = ECONOMY.BASE_MIL_CAPACITY;
     faction.stockCap = ECONOMY.BASE_STOCK_CAP;
     faction.sliders = baseSliders;
     faction.locks = { ground: false, air: false, aa: false };
+    faction.unlockedLines = { ground: true, air: true, aa: true };
     faction.efficiency = {
       ground: ECONOMY.EFFICIENCY.START,
       air: ECONOMY.EFFICIENCY.START,
@@ -192,16 +205,35 @@ export class EconomySystem {
     faction.techAirBonus = TACTICAL_COMBAT.BASE_AIR_BONUS;
     faction.techAAReduction = TACTICAL_COMBAT.BASE_AA_REDUCTION;
     faction.techAALethalityMultiplier = TACTICAL_COMBAT.BASE_AA_LETHALITY_MULT;
+    faction.plainsSpeedMult = 1.0;
+    faction.attackLossMult = 1.0;
+    faction.tacticalBombing = false;
+    faction.aaConsumptionMult = 1.0;
+    faction.attackSpeedMult = 1.0;
+    faction.stockConsumptionMult = 1.0;
+    faction.globalDefenseMult = 1.0;
+    faction.civGoldMult = 1.0;
+    faction.milCapMult = 1.0;
+    faction.effClimbMult = 1.0;
+    faction.stockCapMult = 1.0;
+    faction.factoryCostMult = 1.0;
+    faction.troopCapMult = 1.0;
+    faction.radarUnlocked = false;
+    faction.intelProductionUnlocked = false;
+    faction.intelAlertUnlocked = false;
     faction.combatConsumed = { ground: 0, air: 0, aa: 0 };
   }
 
   recomputeCaps(faction: Faction): void {
-    faction.milCapacity =
-      ECONOMY.BASE_MIL_CAPACITY + faction.milCount * ECONOMY.MIL_FACTORY.capacityBonus;
-    faction.stockCap =
-      ECONOMY.BASE_STOCK_CAP + faction.milCount * ECONOMY.MIL_FACTORY.stockCapBonus;
+    const rawCap =
+      ECONOMY.BASE_MIL_CAPACITY +
+      faction.milCount * ECONOMY.MIL_FACTORY.capacityBonus * faction.milCapMult;
+    faction.milCapacity = Math.round(rawCap);
+    faction.stockCap = Math.round(
+      (ECONOMY.BASE_STOCK_CAP + faction.milCount * ECONOMY.MIL_FACTORY.stockCapBonus) *
+        faction.stockCapMult
+    );
 
-    // Clamp stocks if factories were lost
     if (faction.stocks.ground > faction.stockCap) faction.stocks.ground = faction.stockCap;
     if (faction.stocks.air > faction.stockCap) faction.stocks.air = faction.stockCap;
     if (faction.stocks.aa > faction.stockCap) faction.stocks.aa = faction.stockCap;
@@ -214,9 +246,23 @@ export class EconomySystem {
     return this.buildingsById[id];
   }
 
+  private getBuildingCount(faction: Faction, type: BuildingTypeId): number {
+    if (type === BuildingType.CIV_FACTORY) return faction.civCount;
+    if (type === BuildingType.MIL_FACTORY) return faction.milCount;
+    if (type === BuildingType.FORT) return faction.fortCount;
+    if (type === BuildingType.RADAR) return faction.radarCount;
+    return 0;
+  }
+
   setFactionSlider(faction: Faction, line: ProductionLine, targetPct: number): void {
     const oldSliders = faction.sliders;
-    const nextSliders = rebalanceSliders(oldSliders, faction.locks, line, targetPct);
+    const nextSliders = rebalanceSliders(
+      oldSliders,
+      faction.locks,
+      line,
+      targetPct,
+      faction.unlockedLines
+    );
     if (
       nextSliders.ground === oldSliders.ground &&
       nextSliders.air === oldSliders.air &&
@@ -240,6 +286,89 @@ export class EconomySystem {
     faction.useStock[line] = !faction.useStock[line];
   }
 
+  hasFriendlyFortNear(x: number, y: number, ownerId: number): boolean {
+    const rSq = ECONOMY.FORT.defenseRadius * ECONOMY.FORT.defenseRadius;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.type !== BuildingType.FORT || b.ownerId !== ownerId) continue;
+      const dx = b.x - x;
+      const dy = b.y - y;
+      if (dx * dx + dy * dy <= rSq) return true;
+    }
+    return false;
+  }
+
+  isCoveredByRadar(x: number, y: number, viewerId: number): boolean {
+    const rSq = ECONOMY.RADAR.revealRadius * ECONOMY.RADAR.revealRadius;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.type !== BuildingType.RADAR || b.ownerId !== viewerId) continue;
+      const dx = b.x - x;
+      const dy = b.y - y;
+      if (dx * dx + dy * dy <= rSq) return true;
+    }
+    return false;
+  }
+
+  damageNearestEnemyFactory(
+    grid: MapGrid,
+    frontX: number,
+    frontY: number,
+    enemyId: number,
+    factionsById: readonly (Faction | undefined)[],
+    tickNumber: number
+  ): boolean {
+    const rSq = TACTICAL_COMBAT.BOMBING_RADIUS * TACTICAL_COMBAT.BOMBING_RADIUS;
+    let best: Building | null = null;
+    let bestDistSq = rSq + 1;
+
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.ownerId !== enemyId) continue;
+      if (b.type !== BuildingType.CIV_FACTORY && b.type !== BuildingType.MIL_FACTORY) continue;
+      const dx = b.x - frontX;
+      const dy = b.y - frontY;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = b;
+      }
+    }
+
+    if (!best) return false;
+    this.destroyBuilding(grid, best, factionsById, tickNumber);
+    return true;
+  }
+
+  private destroyBuilding(
+    grid: MapGrid,
+    b: Building,
+    factionsById: readonly (Faction | undefined)[],
+    tickNumber: number
+  ): void {
+    const owner = factionsById[b.ownerId];
+    if (owner) {
+      if (b.type === BuildingType.CIV_FACTORY) owner.civCount = Math.max(0, owner.civCount - 1);
+      else if (b.type === BuildingType.MIL_FACTORY) owner.milCount = Math.max(0, owner.milCount - 1);
+      else if (b.type === BuildingType.FORT) owner.fortCount = Math.max(0, owner.fortCount - 1);
+      else if (b.type === BuildingType.RADAR) owner.radarCount = Math.max(0, owner.radarCount - 1);
+      this.recomputeCaps(owner);
+    }
+
+    grid.building[b.cellIdx] = 0;
+    this.buildingsById[b.id] = undefined;
+    const listIdx = this.buildings.indexOf(b);
+    if (listIdx >= 0) this.buildings.splice(listIdx, 1);
+
+    this.recentEffects.push({
+      x: b.x,
+      y: b.y,
+      kind: 'destroyed',
+      colorHex: '#f97316',
+      createdTick: tickNumber,
+    });
+  }
+
   canPlaceBuilding(
     grid: MapGrid,
     faction: Faction,
@@ -248,8 +377,9 @@ export class EconomySystem {
     worldY: number
   ): ActionResult {
     if (!faction.alive) return { ok: false, reason: 'FACTION_DEAD' };
-    if (type !== BuildingType.CIV_FACTORY && type !== BuildingType.MIL_FACTORY) {
-      return { ok: false, reason: 'INVALID_PHASE' };
+    if (type === BuildingType.NONE) return { ok: false, reason: 'INVALID_PHASE' };
+    if (type === BuildingType.RADAR && !faction.radarUnlocked) {
+      return { ok: false, reason: 'TECH_LOCKED' };
     }
 
     const cx = Math.floor(worldX);
@@ -261,7 +391,6 @@ export class EconomySystem {
     if (grid.owner[idx] !== faction.id) return { ok: false, reason: 'NOT_OWNED' };
     if (grid.building[idx] !== 0) return { ok: false, reason: 'BUILDING_EXISTS' };
 
-    // Minimum spacing check between physical buildings on the map
     const minDistSq = ECONOMY.MIN_BUILDING_SPACING * ECONOMY.MIN_BUILDING_SPACING;
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i];
@@ -272,9 +401,8 @@ export class EconomySystem {
       }
     }
 
-    const existingCount =
-      type === BuildingType.CIV_FACTORY ? faction.civCount : faction.milCount;
-    const cost = computeFactoryCost(type, existingCount);
+    const existingCount = this.getBuildingCount(faction, type);
+    const cost = computeFactoryCost(type, existingCount, faction.factoryCostMult);
     if (faction.gold < cost) {
       return { ok: false, reason: 'INSUFFICIENT_GOLD' };
     }
@@ -296,9 +424,8 @@ export class EconomySystem {
     const cy = Math.floor(worldY);
     const idx = grid.index(cx, cy);
 
-    const existingCount =
-      type === BuildingType.CIV_FACTORY ? faction.civCount : faction.milCount;
-    const cost = computeFactoryCost(type, existingCount);
+    const existingCount = this.getBuildingCount(faction, type);
+    const cost = computeFactoryCost(type, existingCount, faction.factoryCostMult);
     faction.gold -= cost;
 
     const id = this.nextBuildingId++;
@@ -317,15 +444,13 @@ export class EconomySystem {
 
     if (type === BuildingType.CIV_FACTORY) faction.civCount++;
     else if (type === BuildingType.MIL_FACTORY) faction.milCount++;
+    else if (type === BuildingType.FORT) faction.fortCount++;
+    else if (type === BuildingType.RADAR) faction.radarCount++;
 
     this.recomputeCaps(faction);
     return { ok: true };
   }
 
-  /**
-   * Called whenever a land cell changes ownership.
-   * For Civilian and Military factories: 50% destroyed, 50% captured intact.
-   */
   onTileCaptured(
     grid: MapGrid,
     idx: number,
@@ -345,23 +470,24 @@ export class EconomySystem {
     }
 
     const oldOwner = oldOwnerId !== 0 ? factionsById[oldOwnerId] : undefined;
-    if (oldOwner) {
-      if (b.type === BuildingType.CIV_FACTORY) oldOwner.civCount = Math.max(0, oldOwner.civCount - 1);
-      else if (b.type === BuildingType.MIL_FACTORY) oldOwner.milCount = Math.max(0, oldOwner.milCount - 1);
-      this.recomputeCaps(oldOwner);
-    }
-
     const newOwner = newOwnerId !== 0 ? factionsById[newOwnerId] : undefined;
     const captureChance =
       b.type === BuildingType.CIV_FACTORY
         ? ECONOMY.CIV_FACTORY.captureChance
         : b.type === BuildingType.MIL_FACTORY
           ? ECONOMY.MIL_FACTORY.captureChance
-          : 0;
+          : 0; // Forts & Radars are always destroyed on capture
 
-    const captured = Boolean(newOwner && newOwner.alive && rng.next() < captureChance);
+    const captured = Boolean(
+      captureChance > 0 && newOwner && newOwner.alive && rng.next() < captureChance
+    );
 
     if (captured && newOwner) {
+      if (oldOwner) {
+        if (b.type === BuildingType.CIV_FACTORY) oldOwner.civCount = Math.max(0, oldOwner.civCount - 1);
+        else if (b.type === BuildingType.MIL_FACTORY) oldOwner.milCount = Math.max(0, oldOwner.milCount - 1);
+        this.recomputeCaps(oldOwner);
+      }
       b.ownerId = newOwner.id;
       if (b.type === BuildingType.CIV_FACTORY) newOwner.civCount++;
       else if (b.type === BuildingType.MIL_FACTORY) newOwner.milCount++;
@@ -374,39 +500,24 @@ export class EconomySystem {
         createdTick: tickNumber,
       });
     } else {
-      // Destroy building
-      grid.building[idx] = 0;
-      this.buildingsById[bId] = undefined;
-      const listIdx = this.buildings.indexOf(b);
-      if (listIdx >= 0) this.buildings.splice(listIdx, 1);
-      this.recentEffects.push({
-        x: b.x,
-        y: b.y,
-        kind: 'destroyed',
-        colorHex: '#f97316',
-        createdTick: tickNumber,
-      });
+      this.destroyBuilding(grid, b, factionsById, tickNumber);
     }
   }
 
   tick(factions: readonly Faction[], dtSec: number, tickNumber: number): void {
-    const climb = ECONOMY.EFFICIENCY.CLIMB_PER_SEC * dtSec;
-
     for (let i = 0; i < factions.length; i++) {
       const f = factions[i];
       if (!f.alive) continue;
 
-      // 1. Gold income
       f.goldPerSec =
         ECONOMY.BASE_GOLD_PER_SEC +
         f.tileCount * ECONOMY.GOLD_PER_TILE_PER_SEC +
-        f.civCount * ECONOMY.CIV_FACTORY.goldPerSec;
+        f.civCount * ECONOMY.CIV_FACTORY.goldPerSec * f.civGoldMult;
       f.gold += f.goldPerSec * dtSec;
 
-      // 2. Industrial capacity & stock cap
       this.recomputeCaps(f);
 
-      // 3. Gradual efficiency recovery toward 100%
+      const climb = ECONOMY.EFFICIENCY.CLIMB_PER_SEC * f.effClimbMult * dtSec;
       for (let l = 0; l < LINES.length; l++) {
         const k = LINES[l];
         if (f.efficiency[k] < ECONOMY.EFFICIENCY.MAX) {
@@ -414,7 +525,6 @@ export class EconomySystem {
         }
       }
 
-      // 4. Stock production (clamped at stockCap) & real-time net flow including combat consumption
       const baseProdRate = f.milCapacity * ECONOMY.PROD_PER_CAPACITY_PER_SEC;
       for (let l = 0; l < LINES.length; l++) {
         const k = LINES[l];
@@ -431,7 +541,6 @@ export class EconomySystem {
       }
     }
 
-    // Expire old visual effects
     for (let i = this.recentEffects.length - 1; i >= 0; i--) {
       if (tickNumber - this.recentEffects[i].createdTick > ECONOMY.EFFECT_DURATION_TICKS) {
         this.recentEffects.splice(i, 1);

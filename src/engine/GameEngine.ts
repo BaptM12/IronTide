@@ -11,6 +11,7 @@ import {
   VICTORY_LAND_SHARE,
   type BuildingTypeId,
   type MapPresetId,
+  type TechId,
 } from '../config/balance';
 import { AIController } from './AIController';
 import { CombatSystem, computeLogisticGrowth } from './CombatSystem';
@@ -18,6 +19,7 @@ import { EconomySystem, computeFactoryCost, getBuildingLabel } from './EconomySy
 import { generateMap } from './MapGenerator';
 import type { MapGrid } from './MapGrid';
 import { Mulberry32 } from './prng';
+import { TechSystem } from './TechSystem';
 import type {
   ActionResult,
   AttackSummary,
@@ -25,24 +27,28 @@ import type {
   EngineSoundEvent,
   Faction,
   FactionSummary,
+  GameFeedEvent,
   GamePhase,
   GameSnapshot,
   MultiplayerCommand,
   MultiplayerPlayerConfig,
   NavalSummary,
   PlayerEconomySnapshot,
+  PlayerTechSnapshot,
   ProductionLine,
+  RadarIntel,
   TileHoverInfo,
 } from './types';
 
 /**
  * Pure simulation engine (zero DOM dependencies).
- * Supports both Solo skirmish and deterministic Supabase lobby multiplayer.
+ * Phase 4: Dual Tech Tree, Fortifications, Radars, Adaptive AI, Tactical Feed.
  */
 export class GameEngine {
   grid!: MapGrid;
   readonly combat = new CombatSystem();
   readonly economy = new EconomySystem();
+  readonly tech = new TechSystem();
   readonly ai = new AIController();
 
   factions: Faction[] = [];
@@ -59,9 +65,13 @@ export class GameEngine {
   winnerId: number | null = null;
   tickCount = 0;
 
+  feedEvents: GameFeedEvent[] = [];
+  private nextFeedId = 1;
   private rng = new Mulberry32(1337);
   private soundEvents: EngineSoundEvent[] = [];
-  /** Incremented whenever a new terrain grid is generated so the renderer rebuilds base terrain. */
+  private aliveTracked = new Set<number>();
+  private lastAlertTick = -999;
+
   mapVersion = 0;
 
   constructor(options?: EngineResetOptions) {
@@ -79,6 +89,18 @@ export class GameEngine {
     const copy = this.soundEvents;
     this.soundEvents = [];
     return copy;
+  }
+
+  private pushFeed(text: string, kind: GameFeedEvent['kind']): void {
+    this.feedEvents.unshift({
+      id: this.nextFeedId++,
+      text,
+      kind,
+      tick: this.tickCount,
+    });
+    if (this.feedEvents.length > 5) {
+      this.feedEvents.length = 5;
+    }
   }
 
   private bindGridHooks(): void {
@@ -130,11 +152,14 @@ export class GameEngine {
     this.factions = [];
     this.factionsById = [];
     this.humanFactionIds.clear();
+    this.aliveTracked.clear();
     this.isMultiplayer = false;
     this.phase = 'SPAWN';
     this.winnerId = null;
     this.tickCount = 0;
+    this.feedEvents = [];
     this.soundEvents = [];
+    this.lastAlertTick = -999;
   }
 
   setPlayerConfig(
@@ -181,10 +206,13 @@ export class GameEngine {
       goldPerSec: ECONOMY.BASE_GOLD_PER_SEC,
       civCount: 0,
       milCount: 0,
+      fortCount: 0,
+      radarCount: 0,
       milCapacity: ECONOMY.BASE_MIL_CAPACITY,
       stockCap: ECONOMY.BASE_STOCK_CAP,
-      sliders: { ...ECONOMY.DEFAULT_SLIDERS },
+      sliders: { ground: 100, air: 0, aa: 0 },
       locks: { ground: false, air: false, aa: false },
+      unlockedLines: { ground: true, air: false, aa: false },
       efficiency: {
         ground: ECONOMY.EFFICIENCY.START,
         air: ECONOMY.EFFICIENCY.START,
@@ -194,10 +222,29 @@ export class GameEngine {
       prodPerSec: { ground: 0, air: 0, aa: 0 },
       netFlowPerSec: { ground: 0, air: 0, aa: 0 },
       useStock: { ground: true, air: true, aa: true },
+      completedTechs: [],
+      activeMilTech: null,
+      activeCivTech: null,
       techGroundBonus: TACTICAL_COMBAT.BASE_GROUND_BONUS,
-      techAirBonus: TACTICAL_COMBAT.BASE_AIR_BONUS,
-      techAAReduction: TACTICAL_COMBAT.BASE_AA_REDUCTION,
-      techAALethalityMultiplier: TACTICAL_COMBAT.BASE_AA_LETHALITY_MULT,
+      techAirBonus: 0,
+      techAAReduction: 0,
+      techAALethalityMultiplier: 0,
+      plainsSpeedMult: 1.0,
+      attackLossMult: 1.0,
+      tacticalBombing: false,
+      aaConsumptionMult: 1.0,
+      attackSpeedMult: 1.0,
+      stockConsumptionMult: 1.0,
+      globalDefenseMult: 1.0,
+      civGoldMult: 1.0,
+      milCapMult: 1.0,
+      effClimbMult: 1.0,
+      stockCapMult: 1.0,
+      factoryCostMult: 1.0,
+      troopCapMult: 1.0,
+      radarUnlocked: false,
+      intelProductionUnlocked: false,
+      intelAlertUnlocked: false,
       combatConsumed: { ground: 0, air: 0, aa: 0 },
       sumX: 0,
       sumY: 0,
@@ -207,8 +254,10 @@ export class GameEngine {
       maxY: cy,
       labelX: cx,
       labelY: cy,
+      archetype: 'industrial',
       nextDecisionTick: 0,
       lastAttackedTick: -999,
+      lastHitByAirTick: -999,
     };
   }
 
@@ -238,14 +287,10 @@ export class GameEngine {
   }
 
   spawnPlayer(worldX: number, worldY: number): ActionResult {
-    if (this.phase !== 'SPAWN') {
-      return { ok: false, reason: 'INVALID_PHASE' };
-    }
+    if (this.phase !== 'SPAWN') return { ok: false, reason: 'INVALID_PHASE' };
     const cx = Math.floor(worldX);
     const cy = Math.floor(worldY);
-    if (!this.grid.inBounds(cx, cy)) {
-      return { ok: false, reason: 'WATER_TILE' };
-    }
+    if (!this.grid.inBounds(cx, cy)) return { ok: false, reason: 'WATER_TILE' };
     const idx = this.grid.index(cx, cy);
     if (this.grid.terrain[idx] === TerrainType.WATER) {
       return { ok: false, reason: 'WATER_TILE' };
@@ -253,6 +298,7 @@ export class GameEngine {
 
     const player = this.createFactionRecord(1, this.playerName, true, this.playerColorIndex, cx, cy);
     this.economy.initFactionEconomy(player);
+    this.tech.initFactionTech(player);
     this.factions = [player];
     this.factionsById = [undefined, player];
     this.humanFactionIds = new Set([player.id]);
@@ -264,6 +310,7 @@ export class GameEngine {
     this.ai.spawnBots(
       this.grid,
       this.economy,
+      this.tech,
       this.factions,
       this.factionsById,
       this.botCount,
@@ -273,16 +320,13 @@ export class GameEngine {
       (f, bx, by, r) => this.claimDisc(f, bx, by, r)
     );
 
+    this.aliveTracked = new Set(this.factions.map((f) => f.id));
     this.phase = 'PLAYING';
     this.grid.fullDirty = true;
     this.emitSound('spawn');
     return { ok: true };
   }
 
-  /**
-   * Starts a deterministic multiplayer lobby match.
-   * Every client running this with the same seed, mapPreset, and sorted players spawns identically.
-   */
   startMultiplayerMatch(
     players: MultiplayerPlayerConfig[],
     localClientId: string,
@@ -297,7 +341,6 @@ export class GameEngine {
 
     const placed: { x: number; y: number }[] = [];
     let minDist = Math.max(40, AI.MIN_SPAWN_DISTANCE * 1.15);
-
     const ordered = [...players].sort((a, b) => a.factionId - b.factionId);
     let firstHumanColorHex = NATION_COLORS[0].hex;
     let firstPos = { x: Math.floor(this.grid.width / 2), y: Math.floor(this.grid.height / 2) };
@@ -333,7 +376,6 @@ export class GameEngine {
       }
 
       if (sx < 0) {
-        // Fallback: first free land cell
         for (let idx = 0; idx < this.grid.size; idx++) {
           if (this.grid.terrain[idx] !== TerrainType.WATER && this.grid.owner[idx] === 0) {
             sx = idx % this.grid.width;
@@ -346,6 +388,7 @@ export class GameEngine {
       const isLocal = p.clientId === localClientId;
       const faction = this.createFactionRecord(p.factionId, p.name, isLocal, p.colorIndex, sx, sy);
       this.economy.initFactionEconomy(faction);
+      this.tech.initFactionTech(faction);
       this.factions.push(faction);
       this.factionsById[faction.id] = faction;
       this.humanFactionIds.add(faction.id);
@@ -370,6 +413,7 @@ export class GameEngine {
       this.ai.spawnBots(
         this.grid,
         this.economy,
+        this.tech,
         this.factions,
         this.factionsById,
         this.botCount,
@@ -380,14 +424,12 @@ export class GameEngine {
       );
     }
 
+    this.aliveTracked = new Set(this.factions.map((f) => f.id));
     this.phase = 'PLAYING';
     this.grid.fullDirty = true;
     this.emitSound('spawn');
   }
 
-  /**
-   * Executes a command for any human faction (used locally AND for Realtime broadcast sync).
-   */
   applyCommand(factionId: number, cmd: MultiplayerCommand): ActionResult {
     if (this.phase !== 'PLAYING') return { ok: false, reason: 'INVALID_PHASE' };
     const faction = this.factionsById[factionId];
@@ -436,6 +478,11 @@ export class GameEngine {
         this.economy.toggleFactionStockUse(faction, cmd.line);
         return { ok: true };
       }
+      case 'START_TECH': {
+        const res = this.tech.startTech(faction, cmd.techId);
+        if (res.ok && isLocal) this.emitSound('build');
+        return res;
+      }
       case 'CANCEL_ATTACK': {
         const ok = this.combat.cancelAttack(cmd.attackId, factionId, this.factionsById);
         return { ok };
@@ -450,12 +497,8 @@ export class GameEngine {
   handleMapClick(worldX: number, worldY: number, attackRatio: number): ActionResult {
     const cx = Math.floor(worldX);
     const cy = Math.floor(worldY);
-    if (!this.grid.inBounds(cx, cy)) {
-      return { ok: false, reason: 'WATER_TILE' };
-    }
-    if (this.phase === 'SPAWN') {
-      return this.spawnPlayer(cx, cy);
-    }
+    if (!this.grid.inBounds(cx, cy)) return { ok: false, reason: 'WATER_TILE' };
+    if (this.phase === 'SPAWN') return this.spawnPlayer(cx, cy);
     return this.applyCommand(this.playerFactionId, {
       type: 'ATTACK',
       x: cx,
@@ -474,6 +517,10 @@ export class GameEngine {
 
   togglePlayerStockUse(line: ProductionLine): void {
     this.applyCommand(this.playerFactionId, { type: 'TOGGLE_STOCK', line });
+  }
+
+  startPlayerTech(techId: TechId): ActionResult {
+    return this.applyCommand(this.playerFactionId, { type: 'START_TECH', techId });
   }
 
   canPlacePlayerBuilding(type: BuildingTypeId, worldX: number, worldY: number): ActionResult {
@@ -506,17 +553,27 @@ export class GameEngine {
     this.tickCount++;
     const dtSec = 1 / TICK_RATE;
 
-    // 1. Troop cap & logistic growth
+    // 1. Troop cap (with civ_log_3 bonus) & logistic growth
     for (let i = 0; i < this.factions.length; i++) {
       const f = this.factions[i];
       if (!f.alive) continue;
-      f.maxTroops = TROOPS.BASE_CAP + f.tileCount * TROOPS.TROOPS_PER_TILE;
+      f.maxTroops = Math.round(
+        (TROOPS.BASE_CAP + f.tileCount * TROOPS.TROOPS_PER_TILE) * f.troopCapMult
+      );
       const delta = computeLogisticGrowth(f.troops, f.maxTroops, dtSec);
       f.troops = Math.min(f.maxTroops, f.troops + delta);
       f.troopsPerSec = delta * TICK_RATE;
     }
 
-    // 2. Active combat & tactical consumption (fills faction.combatConsumed)
+    // 2. Active research timers
+    this.tech.tick(this.factions, dtSec, (faction, techDef) => {
+      if (faction.id === this.playerFactionId) {
+        this.pushFeed(`Recherche terminée : ${techDef.name}`, 'tech');
+        this.emitSound('tech_done');
+      }
+    });
+
+    // 3. Active combat & tactical consumption (with Forts + Tactical Bombing)
     this.combat.tick(
       this.grid,
       this.factions,
@@ -524,29 +581,57 @@ export class GameEngine {
       this.tickCount,
       this.rng,
       (ev) => this.emitSound(ev),
-      this.playerFactionId
+      this.playerFactionId,
+      this.economy
     );
 
-    // 3. Economy, efficiency recovery, stock production & net flow (subtracts combatConsumed)
+    // 4. Economy & stock production
     this.economy.tick(this.factions, dtSec, this.tickCount);
 
-    // 4. Bot decisions (skip human-controlled factions!)
+    // 5. Track eliminations in tactical feed
+    for (let i = 0; i < this.factions.length; i++) {
+      const f = this.factions[i];
+      if (!f.alive && this.aliveTracked.has(f.id)) {
+        this.aliveTracked.delete(f.id);
+        this.pushFeed(`${f.name} a été annexée`, 'elimination');
+      }
+    }
+
+    // 6. Early warning system (civ_int_3): alert if a nearby rival masses troops/air
+    const player = this.factionsById[this.playerFactionId];
+    if (
+      player &&
+      player.alive &&
+      player.intelAlertUnlocked &&
+      this.tickCount - this.lastAlertTick > 180
+    ) {
+      for (let i = 0; i < this.factions.length; i++) {
+        const f = this.factions[i];
+        if (!f.alive || f.id === player.id) continue;
+        if (f.troops > player.troops * 1.35 || f.stocks.air > 150) {
+          this.lastAlertTick = this.tickCount;
+          this.pushFeed(`Alerte : ${f.name} concentre des forces`, 'alert');
+          break;
+        }
+      }
+    }
+
+    // 7. Adaptive AI decisions
     this.ai.tick(
       this.grid,
       this.combat,
       this.economy,
+      this.tech,
       this.factions.filter((f) => !this.humanFactionIds.has(f.id)),
       this.factionsById,
       this.tickCount,
       this.rng
     );
 
-    // 5. Refresh nation labels
     if (this.tickCount % 5 === 0) {
       this.refreshLabels();
     }
 
-    // 6. Victory / defeat check
     this.checkEndCondition();
   }
 
@@ -652,6 +737,20 @@ export class GameEngine {
     const b = this.economy.getBuildingAt(this.grid, cx, cy);
     const buildingType = b ? b.type : BuildingType.NONE;
 
+    let radarIntel: RadarIntel | null = null;
+    if (
+      ownerFaction &&
+      ownerFaction.id !== this.playerFactionId &&
+      this.economy.isCoveredByRadar(cx, cy, this.playerFactionId)
+    ) {
+      radarIntel = {
+        stocks: { ...ownerFaction.stocks },
+        civCount: ownerFaction.civCount,
+        milCount: ownerFaction.milCount,
+        airThreat: ownerFaction.stocks.air > 20,
+      };
+    }
+
     return {
       x: cx,
       y: cy,
@@ -666,6 +765,7 @@ export class GameEngine {
       isCoastal: this.grid.isCoastal[idx] === 1,
       buildingType,
       buildingLabel: getBuildingLabel(buildingType),
+      radarIntel,
     };
   }
 
@@ -714,17 +814,36 @@ export class GameEngine {
           goldPerSec: pObj.goldPerSec,
           civCount: pObj.civCount,
           milCount: pObj.milCount,
-          civCost: computeFactoryCost(BuildingType.CIV_FACTORY, pObj.civCount),
-          milCost: computeFactoryCost(BuildingType.MIL_FACTORY, pObj.milCount),
+          fortCount: pObj.fortCount,
+          radarCount: pObj.radarCount,
+          civCost: computeFactoryCost(BuildingType.CIV_FACTORY, pObj.civCount, pObj.factoryCostMult),
+          milCost: computeFactoryCost(BuildingType.MIL_FACTORY, pObj.milCount, pObj.factoryCostMult),
+          fortCost: computeFactoryCost(BuildingType.FORT, pObj.fortCount),
+          radarCost: computeFactoryCost(BuildingType.RADAR, pObj.radarCount),
+          radarUnlocked: pObj.radarUnlocked,
           milCapacity: pObj.milCapacity,
           stockCap: pObj.stockCap,
           sliders: { ...pObj.sliders },
           locks: { ...pObj.locks },
+          unlockedLines: { ...pObj.unlockedLines },
           efficiency: { ...pObj.efficiency },
           stocks: { ...pObj.stocks },
           prodPerSec: { ...pObj.prodPerSec },
           netFlowPerSec: { ...pObj.netFlowPerSec },
           useStock: { ...pObj.useStock },
+        }
+      : null;
+
+    const playerTech: PlayerTechSnapshot | null = pObj
+      ? {
+          completedTechs: [...pObj.completedTechs],
+          activeMilTech: pObj.activeMilTech ? { ...pObj.activeMilTech } : null,
+          activeCivTech: pObj.activeCivTech ? { ...pObj.activeCivTech } : null,
+          maxTroops: Math.floor(pObj.maxTroops),
+          troops: Math.floor(pObj.troops),
+          gold: Math.floor(pObj.gold),
+          intelProductionUnlocked: pObj.intelProductionUnlocked,
+          intelAlertUnlocked: pObj.intelAlertUnlocked,
         }
       : null;
 
@@ -771,9 +890,11 @@ export class GameEngine {
       totalLandTiles: this.grid.totalLandTiles,
       playerFaction,
       playerEconomy,
+      playerTech,
       factions: summaries,
       playerAttacks,
       playerTransports,
+      feedEvents: [...this.feedEvents],
       winnerId: this.winnerId,
       winnerName: winner ? winner.name : null,
       playerWon: this.phase === 'ENDED' && this.winnerId === this.playerFactionId,

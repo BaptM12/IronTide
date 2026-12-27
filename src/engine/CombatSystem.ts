@@ -1,5 +1,6 @@
 import {
   COMBAT,
+  ECONOMY,
   NAVAL,
   TACTICAL_COMBAT,
   TERRAIN_STATS,
@@ -8,6 +9,7 @@ import {
   TerrainType,
   type TerrainId,
 } from '../config/balance';
+import type { EconomySystem } from './EconomySystem';
 import { FrontierHeap } from './FrontierHeap';
 import type { MapGrid } from './MapGrid';
 import { NavalPathfinder } from './NavalPathfinder';
@@ -68,33 +70,41 @@ export function resolveCombatTickModifiers(
     frontSizeInTiles * TACTICAL_COMBAT.AA_ENGAGEMENT_PER_TILE
   );
 
-  // Effective coverages [0..1]
+  // Apply doctrine & SAM consumption modifiers
+  const effGroundNeedA = maxEngagedGround * attacker.stockConsumptionMult;
+  const effAirNeedA = maxEngagedAir * attacker.stockConsumptionMult;
+  const effAANeedA = maxEngagedAA * attacker.stockConsumptionMult * attacker.aaConsumptionMult;
+
+  const effGroundNeedD = maxEngagedGround * defender.stockConsumptionMult;
+  const effAirNeedD = maxEngagedAir * defender.stockConsumptionMult;
+  const effAANeedD = maxEngagedAA * defender.stockConsumptionMult * defender.aaConsumptionMult;
+
   const groundCoverageA =
     attacker.useStock.ground && attacker.stocks.ground > 0
-      ? Math.min(1, attacker.stocks.ground / maxEngagedGround)
+      ? Math.min(1, attacker.stocks.ground / effGroundNeedA)
       : 0;
   const airCoverageA =
     attacker.useStock.air && attacker.stocks.air > 0
-      ? Math.min(1, attacker.stocks.air / maxEngagedAir)
+      ? Math.min(1, attacker.stocks.air / effAirNeedA)
       : 0;
 
   const groundCoverageD =
     defender.useStock.ground && defender.stocks.ground > 0
-      ? Math.min(1, defender.stocks.ground / maxEngagedGround)
+      ? Math.min(1, defender.stocks.ground / effGroundNeedD)
       : 0;
   const airCoverageD =
     defender.useStock.air && defender.stocks.air > 0
-      ? Math.min(1, defender.stocks.air / maxEngagedAir)
+      ? Math.min(1, defender.stocks.air / effAirNeedD)
       : 0;
 
-  // AA ONLY activates and consumes when the opponent engages aviation
+  // AA ONLY activates and consumes when opponent engages aviation
   const aaCoverageD =
     defender.useStock.aa && airCoverageA > 0 && defender.stocks.aa > 0
-      ? Math.min(1, defender.stocks.aa / maxEngagedAA)
+      ? Math.min(1, defender.stocks.aa / effAANeedD)
       : 0;
   const aaCoverageA =
     attacker.useStock.aa && airCoverageD > 0 && attacker.stocks.aa > 0
-      ? Math.min(1, attacker.stocks.aa / maxEngagedAA)
+      ? Math.min(1, attacker.stocks.aa / effAANeedA)
       : 0;
 
   // Multipliers
@@ -111,23 +121,23 @@ export function resolveCombatTickModifiers(
   const defensePowerMult = groundMultD * airMultD;
 
   // Stock attrition for this tick
-  const groundConsumedA = Math.min(attacker.stocks.ground, groundCoverageA * maxEngagedGround);
+  const groundConsumedA = Math.min(attacker.stocks.ground, groundCoverageA * effGroundNeedA);
   const airAttritionFactorA = 1 + aaCoverageD * defender.techAALethalityMultiplier;
   const airConsumedA = Math.min(
     attacker.stocks.air,
-    airCoverageA * maxEngagedAir * airAttritionFactorA
+    airCoverageA * effAirNeedA * airAttritionFactorA
   );
   const aaConsumedD =
-    airCoverageA > 0 ? Math.min(defender.stocks.aa, aaCoverageD * maxEngagedAA) : 0;
+    airCoverageA > 0 ? Math.min(defender.stocks.aa, aaCoverageD * effAANeedD) : 0;
 
-  const groundConsumedD = Math.min(defender.stocks.ground, groundCoverageD * maxEngagedGround);
+  const groundConsumedD = Math.min(defender.stocks.ground, groundCoverageD * effGroundNeedD);
   const airAttritionFactorD = 1 + aaCoverageA * attacker.techAALethalityMultiplier;
   const airConsumedD = Math.min(
     defender.stocks.air,
-    airCoverageD * maxEngagedAir * airAttritionFactorD
+    airCoverageD * effAirNeedD * airAttritionFactorD
   );
   const aaConsumedA =
-    airCoverageD > 0 ? Math.min(attacker.stocks.aa, aaCoverageA * maxEngagedAA) : 0;
+    airCoverageD > 0 ? Math.min(attacker.stocks.aa, aaCoverageA * effAANeedA) : 0;
 
   return {
     groundCoverageA,
@@ -497,10 +507,11 @@ export class CombatSystem {
     tickNumber: number,
     rng: Mulberry32,
     onSoundEvent?: (ev: EngineSoundEvent) => void,
-    localPlayerId = 1
+    localPlayerId = 1,
+    economy?: EconomySystem
   ): void {
     this.tickNavalTransports(grid, factionsById, tickNumber);
-    this.tickLandAttacks(grid, factionsById, tickNumber, rng, onSoundEvent, localPlayerId);
+    this.tickLandAttacks(grid, factionsById, tickNumber, rng, onSoundEvent, localPlayerId, economy);
 
     // Expire visual combat effects
     for (let i = this.airSorties.length - 1; i >= 0; i--) {
@@ -686,7 +697,8 @@ export class CombatSystem {
     tickNumber: number,
     rng: Mulberry32,
     onSoundEvent?: (ev: EngineSoundEvent) => void,
-    localPlayerId = 1
+    localPlayerId = 1,
+    economy?: EconomySystem
   ): void {
     const w = grid.width;
     const owner = grid.owner;
@@ -712,9 +724,10 @@ export class CombatSystem {
       }
 
       const isNeutral = targetId === 0;
-      const maxWork = isNeutral
+      const baseMaxWork = isNeutral
         ? Math.min(COMBAT.MAX_WORK_PER_TICK_NEUTRAL, Math.max(12, attack.remainingTroops * 0.22))
         : Math.min(COMBAT.MAX_WORK_PER_TICK_ENEMY, Math.max(8, attack.remainingTroops * 0.14));
+      const maxWork = baseMaxWork * attacker.attackSpeedMult;
 
       if (attack.heap.size === 0 && tickNumber - attack.lastRescanTick >= COMBAT.RESCAN_INTERVAL_TICKS) {
         attack.lastRescanTick = tickNumber;
@@ -747,6 +760,29 @@ export class CombatSystem {
         defenseMult = mods.defensePowerMult;
 
         const involvesPlayer = attacker.id === localPlayerId || defender.id === localPlayerId;
+
+        // Track air strikes for reactive AI anti-air switching
+        if (mods.airCoverageA > 0.1) defender.lastHitByAirTick = tickNumber;
+        if (mods.airCoverageD > 0.1) attacker.lastHitByAirTick = tickNumber;
+
+        // Tactical bombing tech (mil_air_3): light damage to enemy factories near front
+        if (
+          economy &&
+          attacker.tacticalBombing &&
+          mods.airCoverageA > 0.3 &&
+          tickNumber % 15 === 0 &&
+          rng.next() < TACTICAL_COMBAT.BOMBING_CHANCE
+        ) {
+          const hit = economy.damageNearestEnemyFactory(
+            grid,
+            attack.lastFrontX,
+            attack.lastFrontY,
+            defender.id,
+            factionsById,
+            tickNumber
+          );
+          if (hit && involvesPlayer && onSoundEvent) onSoundEvent('factory_destroyed');
+        }
 
         // Visual air sortie planes flying over the contested front
         if (mods.airCoverageA > 0.05 && tickNumber % 3 === 0 && this.airSorties.length < 36) {
@@ -784,8 +820,11 @@ export class CombatSystem {
 
       // Higher attackMult lowers attacker cost per tile and increases defender losses;
       // higher defenseMult does the opposite.
-      const costFactor = defenseMult / Math.max(0.25, attackMult);
-      const lossFactor = attackMult / Math.max(0.25, defenseMult);
+      const costFactor =
+        ((defenseMult * (defender?.globalDefenseMult ?? 1)) / Math.max(0.25, attackMult)) *
+        attacker.attackLossMult;
+      const lossFactor =
+        attackMult / Math.max(0.25, defenseMult * (defender?.globalDefenseMult ?? 1));
 
       let workSpent = 0;
       let cellsCaptured = 0;
@@ -802,13 +841,21 @@ export class CombatSystem {
         if (terrain[cellIdx] === TerrainType.WATER || owner[cellIdx] !== targetId) continue;
         if (!grid.hasNeighborOwner(cellIdx, attacker.id)) continue;
 
-        const tStats = TERRAIN_STATS[terrain[cellIdx] as TerrainId];
+        const terrainId = terrain[cellIdx] as TerrainId;
+        const tStats = TERRAIN_STATS[terrainId];
         let tileCost: number;
         let defenderLoss = 0;
 
         if (isNeutral) {
           tileCost = COMBAT.NEUTRAL_CAPTURE_COST * tStats.defenseMult;
+          if (terrainId === TerrainType.PLAINS) tileCost /= attacker.plainsSpeedMult;
         } else if (defender) {
+          const cxTmp = cellIdx % w;
+          const cyTmp = (cellIdx - cxTmp) / w;
+          const fortMult =
+            economy && economy.hasFriendlyFortNear(cxTmp, cyTmp, defender.id)
+              ? ECONOMY.FORT.defenseMult
+              : 1.0;
           const defDensity = Math.min(
             COMBAT.MAX_DEFENDER_PER_TILE,
             Math.max(
@@ -816,10 +863,16 @@ export class CombatSystem {
               (defender.troops / Math.max(1, defender.tileCount)) * COMBAT.ENEMY_DENSITY_SCALE
             )
           );
-          tileCost = (COMBAT.BASE_ENEMY_TILE_COST + defDensity) * tStats.defenseMult * costFactor;
+          tileCost =
+            (COMBAT.BASE_ENEMY_TILE_COST + defDensity) *
+            tStats.defenseMult *
+            fortMult *
+            costFactor;
+          if (terrainId === TerrainType.PLAINS) tileCost /= attacker.plainsSpeedMult;
           defenderLoss = Math.min(
             defender.troops,
-            ((defDensity * COMBAT.DEFENDER_LOSS_RATIO) / tStats.defenseMult) * lossFactor
+            ((defDensity * COMBAT.DEFENDER_LOSS_RATIO) / (tStats.defenseMult * fortMult)) *
+              lossFactor
           );
         } else {
           break;

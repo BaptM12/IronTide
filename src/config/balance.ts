@@ -135,6 +135,21 @@ export const ECONOMY = {
     captureChance: 0.5,
     label: 'Usine Militaire',
   },
+  FORT: {
+    baseCost: 110,
+    costScaling: 0.08,
+    defenseRadius: 15,
+    defenseMult: 1.5,
+    captureChance: 0,
+    label: 'Fortification',
+  },
+  RADAR: {
+    baseCost: 160,
+    costScaling: 0.1,
+    revealRadius: 85,
+    captureChance: 0,
+    label: 'Radar',
+  },
   BASE_MIL_CAPACITY: 4,
   BASE_STOCK_CAP: 120,
   PROD_PER_CAPACITY_PER_SEC: 0.5,
@@ -147,32 +162,329 @@ export const ECONOMY = {
   },
   MIN_BUILDING_SPACING: 6,
   DEFAULT_SLIDERS: {
-    ground: 60,
-    air: 25,
-    aa: 15,
+    ground: 100,
+    air: 0,
+    aa: 0,
   },
   EFFECT_DURATION_TICKS: 15,
 } as const;
 
 export const TACTICAL_COMBAT = {
-  /** Ground equipment consumed per engaged troop on a combat tick */
   GROUND_CONSUMPTION_RATE: 0.22,
-  /** Air stock engaged per active frontline tile on a combat tick */
   AIR_ENGAGEMENT_PER_TILE: 0.35,
-  /** AA stock engaged per active frontline tile when enemy deploys air */
   AA_ENGAGEMENT_PER_TILE: 0.35,
-  /** +40% attack/defense power bonus at 100% ground coverage */
   BASE_GROUND_BONUS: 0.4,
-  /** +80% combat power bonus at 100% uncontested air coverage */
-  BASE_AIR_BONUS: 0.8,
-  /** AA reduces enemy air bonus by up to 75% at 100% AA coverage */
-  BASE_AA_REDUCTION: 0.75,
-  /** Additional air attrition multiplier under full AA (total = 1 + 3.0 = 4.0x) */
-  BASE_AA_LETHALITY_MULT: 3.0,
+  BASE_AIR_BONUS: 0.5,
+  BASE_AA_REDUCTION: 0.6,
+  BASE_AA_LETHALITY_MULT: 2.0,
   MIN_ENGAGED_EPS: 0.001,
   AIR_SORTIE_TTL_TICKS: 14,
   AA_FLAK_TTL_TICKS: 8,
+  BOMBING_RADIUS: 22,
+  BOMBING_CHANCE: 0.22,
 } as const;
+
+export type TechCategory = 'military' | 'civilian';
+
+export type TechBranch =
+  | 'ground'
+  | 'air'
+  | 'aa'
+  | 'doctrine'
+  | 'industry'
+  | 'logistics'
+  | 'intel';
+
+export type TechId =
+  | 'mil_ground_1'
+  | 'mil_ground_2'
+  | 'mil_ground_3'
+  | 'mil_air_1'
+  | 'mil_air_2'
+  | 'mil_air_3'
+  | 'mil_aa_1'
+  | 'mil_aa_2'
+  | 'mil_aa_3'
+  | 'mil_doc_blitz'
+  | 'mil_doc_attrition'
+  | 'civ_ind_1'
+  | 'civ_ind_2'
+  | 'civ_ind_3'
+  | 'civ_log_1'
+  | 'civ_log_2'
+  | 'civ_log_3'
+  | 'civ_int_1'
+  | 'civ_int_2'
+  | 'civ_int_3';
+
+export interface TechDefinition {
+  readonly id: TechId;
+  readonly category: TechCategory;
+  readonly branch: TechBranch;
+  readonly tier: 1 | 2 | 3;
+  readonly name: string;
+  readonly description: string;
+  readonly durationSec: number;
+  readonly prereq: TechId | null;
+  readonly exclusiveWith?: TechId;
+  /** Military techs: baseTroopCost + maxTroops * percentageCost */
+  readonly baseTroopCost?: number;
+  readonly percentageCost?: number;
+  /** Civilian techs: fixed Gold cost */
+  readonly goldCost?: number;
+}
+
+export const TECH_TREE: readonly TechDefinition[] = [
+  // --- MILITARY (paid in sacrificed active troops) ---
+  {
+    id: 'mil_ground_1',
+    category: 'military',
+    branch: 'ground',
+    tier: 1,
+    name: 'Équipement I',
+    description: '+15 % bonus matériel terrestre',
+    durationSec: 22,
+    prereq: null,
+    baseTroopCost: 150,
+    percentageCost: 0.15,
+  },
+  {
+    id: 'mil_ground_2',
+    category: 'military',
+    branch: 'ground',
+    tier: 2,
+    name: 'Blindés',
+    description: '+20 % vitesse de percée en plaine',
+    durationSec: 30,
+    prereq: 'mil_ground_1',
+    baseTroopCost: 250,
+    percentageCost: 0.22,
+  },
+  {
+    id: 'mil_ground_3',
+    category: 'military',
+    branch: 'ground',
+    tier: 3,
+    name: 'Chocs lourds',
+    description: '-30 % de pertes en attaque',
+    durationSec: 40,
+    prereq: 'mil_ground_2',
+    baseTroopCost: 350,
+    percentageCost: 0.28,
+  },
+  {
+    id: 'mil_air_1',
+    category: 'military',
+    branch: 'air',
+    tier: 1,
+    name: 'Chasseurs',
+    description: 'Débloque Aviation (bonus +50 %)',
+    durationSec: 22,
+    prereq: null,
+    baseTroopCost: 150,
+    percentageCost: 0.15,
+  },
+  {
+    id: 'mil_air_2',
+    category: 'military',
+    branch: 'air',
+    tier: 2,
+    name: 'Appui au sol',
+    description: 'Bonus aérien porté à +80 %',
+    durationSec: 32,
+    prereq: 'mil_air_1',
+    baseTroopCost: 250,
+    percentageCost: 0.22,
+  },
+  {
+    id: 'mil_air_3',
+    category: 'military',
+    branch: 'air',
+    tier: 3,
+    name: 'Bombardement',
+    description: 'Détruit des usines proches du front',
+    durationSec: 42,
+    prereq: 'mil_air_2',
+    baseTroopCost: 350,
+    percentageCost: 0.28,
+  },
+  {
+    id: 'mil_aa_1',
+    category: 'military',
+    branch: 'aa',
+    tier: 1,
+    name: 'Batteries Flak',
+    description: 'Débloque AA (-60 % air adverse)',
+    durationSec: 22,
+    prereq: null,
+    baseTroopCost: 150,
+    percentageCost: 0.15,
+  },
+  {
+    id: 'mil_aa_2',
+    category: 'military',
+    branch: 'aa',
+    tier: 2,
+    name: 'AA Mobile',
+    description: '-80 % air adverse, attrition ×3.5',
+    durationSec: 32,
+    prereq: 'mil_aa_1',
+    baseTroopCost: 250,
+    percentageCost: 0.22,
+  },
+  {
+    id: 'mil_aa_3',
+    category: 'military',
+    branch: 'aa',
+    tier: 3,
+    name: 'Missiles SAM',
+    description: 'Conso AA -30 %, attrition ×4.5',
+    durationSec: 42,
+    prereq: 'mil_aa_2',
+    baseTroopCost: 350,
+    percentageCost: 0.28,
+  },
+  {
+    id: 'mil_doc_blitz',
+    category: 'military',
+    branch: 'doctrine',
+    tier: 2,
+    name: 'Guerre Éclair',
+    description: '+25 % vitesse attaque, +15 % conso',
+    durationSec: 30,
+    prereq: null,
+    exclusiveWith: 'mil_doc_attrition',
+    baseTroopCost: 250,
+    percentageCost: 0.2,
+  },
+  {
+    id: 'mil_doc_attrition',
+    category: 'military',
+    branch: 'doctrine',
+    tier: 2,
+    name: 'Guerre d’Usure',
+    description: '-25 % conso stocks, +15 % défense',
+    durationSec: 30,
+    prereq: null,
+    exclusiveWith: 'mil_doc_blitz',
+    baseTroopCost: 250,
+    percentageCost: 0.2,
+  },
+
+  // --- CIVILIAN (paid in Gold) ---
+  {
+    id: 'civ_ind_1',
+    category: 'civilian',
+    branch: 'industry',
+    tier: 1,
+    name: 'Standardisation',
+    description: '+20 % revenu des Usines Civiles',
+    durationSec: 20,
+    prereq: null,
+    goldCost: 180,
+  },
+  {
+    id: 'civ_ind_2',
+    category: 'civilian',
+    branch: 'industry',
+    tier: 2,
+    name: 'Chaînes de montage',
+    description: '+25 % capacité des Usines Militaires',
+    durationSec: 30,
+    prereq: 'civ_ind_1',
+    goldCost: 340,
+  },
+  {
+    id: 'civ_ind_3',
+    category: 'civilian',
+    branch: 'industry',
+    tier: 3,
+    name: 'Reconversion rapide',
+    description: 'Efficacité remonte 2× plus vite',
+    durationSec: 40,
+    prereq: 'civ_ind_2',
+    goldCost: 560,
+  },
+  {
+    id: 'civ_log_1',
+    category: 'civilian',
+    branch: 'logistics',
+    tier: 1,
+    name: 'Dépôts avancés',
+    description: '+50 % plafond de stockage',
+    durationSec: 20,
+    prereq: null,
+    goldCost: 180,
+  },
+  {
+    id: 'civ_log_2',
+    category: 'civilian',
+    branch: 'logistics',
+    tier: 2,
+    name: 'Réseaux transport',
+    description: '-15 % coût de construction des usines',
+    durationSec: 30,
+    prereq: 'civ_log_1',
+    goldCost: 340,
+  },
+  {
+    id: 'civ_log_3',
+    category: 'civilian',
+    branch: 'logistics',
+    tier: 3,
+    name: 'Économie de guerre',
+    description: '+20 % plafond de troupes global',
+    durationSec: 40,
+    prereq: 'civ_log_2',
+    goldCost: 560,
+  },
+  {
+    id: 'civ_int_1',
+    category: 'civilian',
+    branch: 'intel',
+    tier: 1,
+    name: 'Tours Radar',
+    description: 'Débloque le bâtiment Radar',
+    durationSec: 20,
+    prereq: null,
+    goldCost: 180,
+  },
+  {
+    id: 'civ_int_2',
+    category: 'civilian',
+    branch: 'intel',
+    tier: 2,
+    name: 'Espionnage indus.',
+    description: 'Affiche la prod majoritaire ennemie',
+    durationSec: 30,
+    prereq: 'civ_int_1',
+    goldCost: 340,
+  },
+  {
+    id: 'civ_int_3',
+    category: 'civilian',
+    branch: 'intel',
+    tier: 3,
+    name: 'Système d’alerte',
+    description: 'Alerte si un voisin masse des forces',
+    durationSec: 40,
+    prereq: 'civ_int_2',
+    goldCost: 560,
+  },
+];
+
+export const TECH_MAP: Record<TechId, TechDefinition> = Object.fromEntries(
+  TECH_TREE.map((t) => [t.id, t])
+) as Record<TechId, TechDefinition>;
+
+export type AIArchetype = 'industrial' | 'land_blitz' | 'sky_lord' | 'fortress';
+
+export const AI_ARCHETYPES: readonly AIArchetype[] = [
+  'industrial',
+  'land_blitz',
+  'sky_lord',
+  'fortress',
+];
 
 export const COMBAT = {
   NEUTRAL_CAPTURE_COST: 3.2,
@@ -188,13 +500,9 @@ export const COMBAT = {
   ATTACK_RATIO_MAX: 0.8,
   ATTACK_RATIO_DEFAULT: 0.35,
   CANCEL_REFUND_RATIO: 0.5,
-  /** Extra priority bias for cells adjacent to more friendly tiles (~sqrt(2) rounded fronts) */
   COHESION_BIAS: 0.58,
-  /** Soft spatial wave amplitude for organic OpenFront-style borders */
   SPATIAL_WAVE_AMP: 0.26,
-  /** Ticks between fallback frontier rescans when heap runs dry */
   RESCAN_INTERVAL_TICKS: 10,
-  /** Cells processed cap per tick so one attack cannot stall CPU */
   MAX_CELLS_PER_TICK: 96,
 } as const;
 
@@ -215,6 +523,7 @@ export const AI = {
   NEUTRAL_EXPAND_TROOP_RATIO: 0.32,
   ENEMY_ATTACK_TROOP_RATIO: 0.52,
   UNDER_ATTACK_SAFE_RATIO: 0.4,
+  TECH_SAFE_TROOP_RATIO: 0.45,
   NAVAL_EXPAND_TROOP_RATIO: 0.75,
 } as const;
 

@@ -26,12 +26,21 @@ export function computeBaseTerrainRGB(
   const elev = grid.elevation[idx];
 
   if (terrain === TerrainType.WATER) {
-    // Bathymetry: deep navy ocean -> coastal turquoise shelf
+    const w = grid.width;
+    const h = grid.height;
+    const isShoreWater =
+      (x > 0 && grid.terrain[idx - 1] !== TerrainType.WATER) ||
+      (x < w - 1 && grid.terrain[idx + 1] !== TerrainType.WATER) ||
+      (y > 0 && grid.terrain[idx - w] !== TerrainType.WATER) ||
+      (y < h - 1 && grid.terrain[idx + w] !== TerrainType.WATER);
+
+    // Bathymetry: deep navy ocean -> crisp OpenFront-style coastal shelf
     const t = elev / 127;
     const shelf = t * t * t;
-    const r = clampByte(11 + t * 14 + shelf * 28);
-    const g = clampByte(31 + t * 44 + shelf * 46);
-    const b = clampByte(66 + t * 68 + shelf * 34);
+    const shoreBoost = isShoreWater ? 26 : 0;
+    const r = clampByte(10 + t * 14 + shelf * 28 + shoreBoost * 0.55);
+    const g = clampByte(30 + t * 46 + shelf * 48 + shoreBoost * 0.95);
+    const b = clampByte(66 + t * 70 + shelf * 36 + shoreBoost * 0.9);
     return [r, g, b];
   }
 

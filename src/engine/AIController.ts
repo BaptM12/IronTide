@@ -1,5 +1,6 @@
 import {
   AI,
+  AI_ARCHETYPES,
   AI_NATION_NAMES,
   BuildingType,
   ECONOMY,
@@ -7,32 +8,32 @@ import {
   TACTICAL_COMBAT,
   TROOPS,
   TerrainType,
+  type AIArchetype,
+  type TechId,
 } from '../config/balance';
 import type { CombatSystem } from './CombatSystem';
 import { computeFactoryCost, type EconomySystem } from './EconomySystem';
 import type { MapGrid } from './MapGrid';
 import type { Mulberry32 } from './prng';
-import type { Faction, ProductionSliders } from './types';
-
-const AI_SLIDER_PROFILES: readonly ProductionSliders[] = [
-  { ground: 60, air: 25, aa: 15 },
-  { ground: 70, air: 20, aa: 10 },
-  { ground: 45, air: 40, aa: 15 },
-  { ground: 50, air: 20, aa: 30 },
-];
+import type { TechSystem } from './TechSystem';
+import type { Faction } from './types';
 
 /**
- * Phase 2 AI controller:
- * - Spawns bots well-spaced across land tiles with varied production slider profiles
- * - Builds Civilian and Military factories when Gold allows
- * - Expands into neutral land early
- * - Attacks weaker neighboring nations when healthy
- * - Attempts occasional naval hops when landlocked near troop cap
+ * Phase 4 adaptive AI controller with 4 archetypes:
+ * - industrial: prioritizes Civilian factories & industry techs
+ * - land_blitz: favors ground production (70%+) & ground/blitz techs
+ * - sky_lord: rushes aviation techs & favors air (60%+)
+ * - fortress: builds Forts, unlocks AA early, picks attrition doctrine
+ *
+ * Reactive rules (SPEC.md §8):
+ * - Never sacrifices troops for military tech while under attack or < 45% troop cap
+ * - Shifts >= 35% to AA (or prioritizes AA tech) when struck by enemy aviation
  */
 export class AIController {
   spawnBots(
     grid: MapGrid,
     economy: EconomySystem,
+    tech: TechSystem,
     factions: Faction[],
     factionsById: (Faction | undefined)[],
     botCount: number,
@@ -45,7 +46,6 @@ export class AIController {
     const availableColors = NATION_COLORS.filter((c) => !usedColors.has(c.hex));
     const availableNames = [...AI_NATION_NAMES];
 
-    // Shuffle names & colors deterministically
     for (let i = availableNames.length - 1; i > 0; i--) {
       const j = rng.int(0, i);
       [availableNames[i], availableNames[j]] = [availableNames[j], availableNames[i]];
@@ -80,7 +80,6 @@ export class AIController {
             }
           }
           if (tooClose) continue;
-
           spawnX = x;
           spawnY = y;
           break;
@@ -95,7 +94,7 @@ export class AIController {
       const id = factions.length + 1;
       const color = availableColors[b % availableColors.length] ?? NATION_COLORS[b % NATION_COLORS.length];
       const name = availableNames[b % availableNames.length] ?? `Bot ${b + 1}`;
-      const profile = AI_SLIDER_PROFILES[b % AI_SLIDER_PROFILES.length];
+      const archetype: AIArchetype = AI_ARCHETYPES[b % AI_ARCHETYPES.length];
 
       const faction: Faction = {
         id,
@@ -113,10 +112,13 @@ export class AIController {
         goldPerSec: ECONOMY.BASE_GOLD_PER_SEC,
         civCount: 0,
         milCount: 0,
+        fortCount: 0,
+        radarCount: 0,
         milCapacity: ECONOMY.BASE_MIL_CAPACITY,
         stockCap: ECONOMY.BASE_STOCK_CAP,
-        sliders: { ...profile },
+        sliders: { ground: 100, air: 0, aa: 0 },
         locks: { ground: false, air: false, aa: false },
+        unlockedLines: { ground: true, air: false, aa: false },
         efficiency: {
           ground: ECONOMY.EFFICIENCY.START,
           air: ECONOMY.EFFICIENCY.START,
@@ -126,10 +128,29 @@ export class AIController {
         prodPerSec: { ground: 0, air: 0, aa: 0 },
         netFlowPerSec: { ground: 0, air: 0, aa: 0 },
         useStock: { ground: true, air: true, aa: true },
+        completedTechs: [],
+        activeMilTech: null,
+        activeCivTech: null,
         techGroundBonus: TACTICAL_COMBAT.BASE_GROUND_BONUS,
-        techAirBonus: TACTICAL_COMBAT.BASE_AIR_BONUS,
-        techAAReduction: TACTICAL_COMBAT.BASE_AA_REDUCTION,
-        techAALethalityMultiplier: TACTICAL_COMBAT.BASE_AA_LETHALITY_MULT,
+        techAirBonus: 0,
+        techAAReduction: 0,
+        techAALethalityMultiplier: 0,
+        plainsSpeedMult: 1.0,
+        attackLossMult: 1.0,
+        tacticalBombing: false,
+        aaConsumptionMult: 1.0,
+        attackSpeedMult: 1.0,
+        stockConsumptionMult: 1.0,
+        globalDefenseMult: 1.0,
+        civGoldMult: 1.0,
+        milCapMult: 1.0,
+        effClimbMult: 1.0,
+        stockCapMult: 1.0,
+        factoryCostMult: 1.0,
+        troopCapMult: 1.0,
+        radarUnlocked: false,
+        intelProductionUnlocked: false,
+        intelAlertUnlocked: false,
         combatConsumed: { ground: 0, air: 0, aa: 0 },
         sumX: 0,
         sumY: 0,
@@ -139,11 +160,14 @@ export class AIController {
         maxY: spawnY,
         labelX: spawnX,
         labelY: spawnY,
+        archetype,
         nextDecisionTick: rng.int(4, AI.DECISION_INTERVAL_MAX_TICKS),
         lastAttackedTick: -999,
+        lastHitByAirTick: -999,
       };
 
-      economy.initFactionEconomy(faction, profile);
+      economy.initFactionEconomy(faction);
+      tech.initFactionTech(faction);
       factions.push(faction);
       factionsById[id] = faction;
       claimDisc(faction, spawnX, spawnY, TROOPS.SPAWN_RADIUS);
@@ -152,10 +176,68 @@ export class AIController {
     }
   }
 
+  /** Exposed helper for unit tests to verify reactive AA and safety gates. */
+  evaluateTechAndSliders(
+    bot: Faction,
+    economy: EconomySystem,
+    tech: TechSystem,
+    tickNumber: number
+  ): void {
+    const fillRatio = bot.maxTroops > 0 ? bot.troops / bot.maxTroops : 0;
+    const underAttack = tickNumber - bot.lastAttackedTick < 40;
+    const hitByAir = tickNumber - bot.lastHitByAirTick < 60;
+
+    // 1. Reactive AA slider shift if hit by enemy aviation
+    if (hitByAir && bot.unlockedLines.aa && bot.sliders.aa < 35) {
+      economy.setFactionSlider(bot, 'aa', 40);
+    } else if (!hitByAir) {
+      // Soft archetype slider targets for unlocked lines
+      if (bot.archetype === 'sky_lord' && bot.unlockedLines.air && bot.sliders.air < 55) {
+        economy.setFactionSlider(bot, 'air', 60);
+      } else if (bot.archetype === 'fortress' && bot.unlockedLines.aa && bot.sliders.aa < 35) {
+        economy.setFactionSlider(bot, 'aa', 40);
+      } else if (bot.archetype === 'land_blitz' && bot.unlockedLines.air && bot.sliders.ground < 65) {
+        economy.setFactionSlider(bot, 'ground', 70);
+      }
+    }
+
+    // 2. Civilian tech (Gold-funded, no troop risk)
+    if (!bot.activeCivTech) {
+      const civOrder: TechId[] =
+        bot.archetype === 'industrial'
+          ? ['civ_ind_1', 'civ_log_1', 'civ_ind_2', 'civ_log_2', 'civ_ind_3', 'civ_log_3']
+          : ['civ_log_1', 'civ_ind_1', 'civ_log_2', 'civ_ind_2', 'civ_int_1', 'civ_log_3'];
+      for (const id of civOrder) {
+        if (tech.startTech(bot, id).ok) break;
+      }
+    }
+
+    // 3. Military tech: NEVER sacrifice troops while under attack or below 45% troop cap
+    if (!bot.activeMilTech && !underAttack && fillRatio >= AI.TECH_SAFE_TROOP_RATIO) {
+      let milOrder: TechId[];
+      if (hitByAir && !bot.unlockedLines.aa) {
+        milOrder = ['mil_aa_1', 'mil_aa_2', 'mil_ground_1', 'mil_doc_attrition'];
+      } else if (bot.archetype === 'sky_lord') {
+        milOrder = ['mil_air_1', 'mil_air_2', 'mil_ground_1', 'mil_doc_blitz', 'mil_air_3'];
+      } else if (bot.archetype === 'fortress') {
+        milOrder = ['mil_aa_1', 'mil_doc_attrition', 'mil_ground_1', 'mil_aa_2', 'mil_aa_3'];
+      } else if (bot.archetype === 'land_blitz') {
+        milOrder = ['mil_ground_1', 'mil_ground_2', 'mil_doc_blitz', 'mil_ground_3', 'mil_aa_1'];
+      } else {
+        milOrder = ['mil_ground_1', 'mil_air_1', 'mil_aa_1', 'mil_doc_attrition', 'mil_ground_2'];
+      }
+
+      for (const id of milOrder) {
+        if (tech.startTech(bot, id).ok) break;
+      }
+    }
+  }
+
   tick(
     grid: MapGrid,
     combat: CombatSystem,
     economy: EconomySystem,
+    tech: TechSystem,
     factions: Faction[],
     factionsById: readonly (Faction | undefined)[],
     tickNumber: number,
@@ -169,8 +251,8 @@ export class AIController {
       bot.nextDecisionTick =
         tickNumber + rng.int(AI.DECISION_INTERVAL_MIN_TICKS, AI.DECISION_INTERVAL_MAX_TICKS);
 
-      // 0. Economy: build Civilian early, then alternate with Military factories
-      this.tryBuildFactory(grid, economy, bot, rng);
+      this.evaluateTechAndSliders(bot, economy, tech, tickNumber);
+      this.tryBuildStructure(grid, economy, bot, rng);
 
       const fillRatio = bot.maxTroops > 0 ? bot.troops / bot.maxTroops : 0;
       const underAttack = tickNumber - bot.lastAttackedTick < 25;
@@ -190,17 +272,13 @@ export class AIController {
       }
       if (activeCount >= 2) continue;
 
-      // 1. Prefer neutral expansion when available and healthy
       if (!expandingNeutral && fillRatio >= AI.NEUTRAL_EXPAND_TROOP_RATIO) {
-        const hasNeutral = combat.hasSharedBorder(grid, bot, 0, undefined);
-        if (hasNeutral) {
-          const ratio = rng.range(0.32, 0.5);
-          combat.launchAttack(grid, factionsById, bot, 0, ratio, tickNumber);
+        if (combat.hasSharedBorder(grid, bot, 0, undefined)) {
+          combat.launchAttack(grid, factionsById, bot, 0, rng.range(0.32, 0.5), tickNumber);
           continue;
         }
       }
 
-      // 2. Attack weakest neighboring faction
       if (fillRatio >= AI.ENEMY_ATTACK_TROOP_RATIO) {
         const neighborId = this.pickWeakestNeighbor(grid, bot, factionsById, rng);
         if (neighborId !== null) {
@@ -208,15 +286,20 @@ export class AIController {
           if (target && target.alive) {
             const advantage = bot.troops / Math.max(100, target.troops);
             if (advantage > 0.72 || fillRatio > 0.78) {
-              const ratio = rng.range(0.3, 0.45);
-              combat.launchAttack(grid, factionsById, bot, neighborId, ratio, tickNumber);
+              combat.launchAttack(
+                grid,
+                factionsById,
+                bot,
+                neighborId,
+                rng.range(0.3, 0.45),
+                tickNumber
+              );
               continue;
             }
           }
         }
       }
 
-      // 3. Landlocked island hop: occasional naval expansion toward random neutral coast
       if (fillRatio >= AI.NAVAL_EXPAND_TROOP_RATIO && bot.coastalCount > 0) {
         const hasAnyNaval = combat.navalTransports.some((n) => n.attackerId === bot.id);
         if (!hasAnyNaval) {
@@ -234,35 +317,40 @@ export class AIController {
     }
   }
 
-  private tryBuildFactory(
+  private tryBuildStructure(
     grid: MapGrid,
     economy: EconomySystem,
     bot: Faction,
     rng: Mulberry32
   ): void {
-    // Keep soft cap so tiny bots don't clutter their heartland
     if (bot.tileCount < 25) return;
 
-    const wantCiv = bot.civCount <= bot.milCount;
-    const type = wantCiv ? BuildingType.CIV_FACTORY : BuildingType.MIL_FACTORY;
-    const count = wantCiv ? bot.civCount : bot.milCount;
-    const cost = computeFactoryCost(type, count);
-    if (bot.gold < cost) return;
+    let type: 1 | 2 | 3 = BuildingType.CIV_FACTORY;
+    if (bot.archetype === 'industrial') {
+      type = bot.civCount <= bot.milCount + 1 ? BuildingType.CIV_FACTORY : BuildingType.MIL_FACTORY;
+    } else if (bot.archetype === 'fortress' && bot.civCount >= 1 && bot.fortCount < 2) {
+      type = BuildingType.FORT;
+    } else {
+      type = bot.civCount <= bot.milCount ? BuildingType.CIV_FACTORY : BuildingType.MIL_FACTORY;
+    }
 
-    const spanX = bot.maxX - bot.minX;
-    const spanY = bot.maxY - bot.minY;
-    if (spanX <= 0 || spanY <= 0) return;
+    const existing =
+      type === BuildingType.CIV_FACTORY
+        ? bot.civCount
+        : type === BuildingType.MIL_FACTORY
+          ? bot.milCount
+          : bot.fortCount;
+    const cost = computeFactoryCost(type, existing, bot.factoryCostMult);
+    if (bot.gold < cost) return;
 
     for (let attempt = 0; attempt < 18; attempt++) {
       const tx = rng.int(bot.minX, bot.maxX);
       const ty = rng.int(bot.minY, bot.maxY);
       const idx = grid.index(tx, ty);
       if (grid.owner[idx] !== bot.id || grid.building[idx] !== 0) continue;
-      // Slightly prefer interior tiles so factories survive border skirmishes
-      if (attempt < 10 && grid.isBorderPixel(idx)) continue;
+      if (type !== BuildingType.FORT && attempt < 10 && grid.isBorderPixel(idx)) continue;
 
-      const res = economy.placeBuilding(grid, bot, type, tx, ty);
-      if (res.ok) return;
+      if (economy.placeBuilding(grid, bot, type, tx, ty).ok) return;
     }
   }
 

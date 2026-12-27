@@ -7,26 +7,17 @@ import { IronTideLogo } from './IronTideLogo';
 
 interface TopBarProps {
   snapshot: GameSnapshot;
-  fps: number;
   audioSettings: AudioSettings;
   onAudioChange: (patch: Partial<AudioSettings>) => void;
   onNewMap: () => void;
   onGoHome: () => void;
-  onRestart: () => void;
   onToggleStockUse: (line: ProductionLine) => void;
-}
-
-function formatClock(totalSeconds: number): string {
-  const s = Math.floor(totalSeconds);
-  const mm = Math.floor(s / 60);
-  const ss = s % 60;
-  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  onOpenTechMil: () => void;
 }
 
 interface StockMeta {
   key: ProductionLine;
   shortLabel: string;
-  title: string;
   barClass: string;
   accentClass: string;
 }
@@ -35,35 +26,34 @@ const STOCK_LINES: readonly StockMeta[] = [
   {
     key: 'ground',
     shortLabel: 'TER',
-    title: 'Stock Matériel Terrestre (+40% puissance)',
     barClass: 'from-amber-500 to-orange-400',
     accentClass: 'text-amber-300',
   },
   {
     key: 'air',
     shortLabel: 'AIR',
-    title: 'Stock Aviation (+80% puissance, contré par AA)',
     barClass: 'from-sky-500 to-cyan-300',
     accentClass: 'text-sky-300',
   },
   {
     key: 'aa',
     shortLabel: 'AA',
-    title: 'Stock Anti-Aérien (actif uniquement contre Aviation)',
     barClass: 'from-emerald-500 to-teal-300',
     accentClass: 'text-emerald-300',
   },
 ];
 
+/**
+ * OpenFront-grade floating top-left resource bar (strictly single-line, zero overlap with right rail).
+ */
 export function TopBar({
   snapshot,
-  fps,
   audioSettings,
   onAudioChange,
   onNewMap,
   onGoHome,
-  onRestart,
   onToggleStockUse,
+  onOpenTechMil,
 }: TopBarProps) {
   const mapLabel =
     MAP_PRESETS.find((m) => m.id === snapshot.mapPreset)?.label ?? snapshot.mapPreset;
@@ -71,7 +61,7 @@ export function TopBar({
   if (snapshot.phase === 'SPAWN') {
     return (
       <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-col items-center gap-2 p-3">
-        <div className="it-panel pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl px-4 py-2">
+        <div className="it-panel pointer-events-auto flex flex-wrap items-center gap-3 rounded-2xl px-4 py-2">
           <IronTideLogo size="sm" />
           <div className="h-4 w-px bg-slate-700" />
           <span className="text-xs font-semibold text-slate-200">{mapLabel}</span>
@@ -93,8 +83,8 @@ export function TopBar({
           <AudioControls settings={audioSettings} onChange={onAudioChange} />
         </div>
 
-        <div className="rounded-full border border-emerald-500/50 bg-emerald-950/90 px-4 py-1 text-xs font-medium text-emerald-200 shadow-lg backdrop-blur-sm">
-          Cliquez sur une zone terrestre de la carte pour établir votre capitale
+        <div className="rounded-full border border-emerald-400/50 bg-emerald-950/90 px-4 py-1 text-xs font-semibold text-emerald-200 shadow-lg backdrop-blur-sm">
+          Cliquez sur une terre pour fonder votre capitale
         </div>
       </header>
     );
@@ -105,35 +95,34 @@ export function TopBar({
   const fillPct = pf && pf.maxTroops > 0 ? Math.min(100, (pf.troops / pf.maxTroops) * 100) : 0;
 
   return (
-    <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2.5">
-      <div className="it-panel pointer-events-auto flex flex-wrap items-center gap-2.5 rounded-xl px-3 py-1.5">
+    <header className="pointer-events-none fixed left-2.5 top-2.5 z-20 flex max-w-[calc(100vw-260px)] items-center">
+      <div className="it-panel pointer-events-auto flex items-center gap-2.5 rounded-2xl px-3 py-1.5">
         {pf && (
           <>
-            {/* Nation badge */}
+            {/* Nation pill */}
             <div className="flex items-center gap-2 pr-2.5 border-r border-slate-700/80">
               <span
-                className="h-3.5 w-3.5 rounded-sm ring-1 ring-white/30"
+                className="h-4 w-4 rounded-md ring-1 ring-white/30 shadow-inner"
                 style={{ backgroundColor: pf.colorHex }}
               />
               <div className="leading-tight">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
-                  <span>{pf.name}</span>
+                <div className="flex items-center gap-1 text-xs font-bold text-slate-50">
+                  <span className="truncate max-w-[100px]">{pf.name}</span>
                   {snapshot.isMultiplayer && (
-                    <span className="rounded bg-sky-500/20 px-1 py-0 text-[9px] font-bold text-sky-300">
+                    <span className="rounded bg-sky-500/20 px-1 text-[8px] font-bold text-sky-300">
                       MP
                     </span>
                   )}
                 </div>
-                <div className="text-[10px] font-mono text-slate-400">
+                <div className="font-mono text-[10px] text-slate-400">
                   #{pf.rank} · {(pf.landShare * 100).toFixed(1)}%
                 </div>
               </div>
             </div>
 
-            {/* Troops meter */}
-            <div className="flex flex-col gap-0.5 min-w-[162px] pr-2.5 border-r border-slate-700/80">
+            {/* Troops meter with 45% logistic peak marker */}
+            <div className="flex flex-col gap-0.5 min-w-[156px] pr-2.5 border-r border-slate-700/80">
               <div className="flex items-baseline justify-between gap-2 text-[11px]">
-                <span className="font-semibold text-slate-300">Troupes</span>
                 <span className="font-mono font-bold text-slate-100">
                   {formatTroops(pf.troops)}
                   <span className="font-normal text-slate-400">/{formatTroops(pf.maxTroops)}</span>
@@ -142,41 +131,58 @@ export function TopBar({
                   +{Math.round(pf.troopsPerSec)}/s
                 </span>
               </div>
-              <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="relative h-2 w-full overflow-hidden rounded-full bg-slate-900 ring-1 ring-slate-700/70">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-[width] duration-100"
+                  className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-[width] duration-100"
                   style={{ width: `${fillPct}%` }}
                 />
                 <div
-                  className="absolute inset-y-0 w-0.5 bg-[#e7b94f]/90"
+                  className="absolute inset-y-0 w-0.5 bg-[#e7b94f]"
                   style={{ left: '45%' }}
-                  title="Zone de régénération optimale (~45%)"
+                  title="Pic de régénération logistique (~45%)"
                 />
               </div>
             </div>
           </>
         )}
 
-        {/* Gold counter */}
+        {/* Gold */}
         {econ && (
           <>
-            <div className="flex flex-col leading-tight pr-2.5 border-r border-slate-700/80 min-w-[78px]">
-              <div className="flex items-baseline gap-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#e7b94f]">
-                  Or
+            <div className="flex flex-col leading-tight pr-2.5 border-r border-slate-700/80 min-w-[68px]">
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-[#e7b94f]">
+                  OR
                 </span>
-                <span className="ml-auto font-mono text-xs font-bold text-amber-100">
-                  {econ.gold}
-                </span>
+                <span className="font-mono text-xs font-bold text-amber-100">{econ.gold}</span>
               </div>
-              <div className="text-right font-mono text-[10px] font-semibold text-amber-400/90">
+              <div className="text-right font-mono text-[10px] font-semibold text-amber-400">
                 +{econ.goldPerSec.toFixed(1)}/s
               </div>
             </div>
 
-            {/* 3 Stockpile widgets with real-time net flow & red attrition pulse */}
-            <div className="flex items-center gap-2">
+            {/* Compact Stockpile widgets */}
+            <div className="hidden lg:flex items-center gap-1.5">
               {STOCK_LINES.map((meta) => {
+                const unlocked = econ.unlockedLines[meta.key];
+                if (!unlocked) {
+                  return (
+                    <button
+                      key={meta.key}
+                      type="button"
+                      onClick={onOpenTechMil}
+                      className="flex items-center gap-1 rounded-lg border border-dashed border-slate-700 bg-slate-900/50 px-2 py-1 text-[10px] font-semibold text-slate-500 hover:border-[#e7b94f]/60 hover:text-slate-300 cursor-pointer"
+                      title={`Débloquer ${meta.shortLabel} via l'arbre Tech Militaire`}
+                    >
+                      <span>{meta.shortLabel}</span>
+                      <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                        <rect x="4" y="11" width="16" height="10" rx="2" />
+                        <path d="M8 11V7a4 4 0 018 0v4" />
+                      </svg>
+                    </button>
+                  );
+                }
+
                 const stock = econ.stocks[meta.key];
                 const cap = Math.max(1, econ.stockCap);
                 const pct = Math.min(100, (stock / cap) * 100);
@@ -191,7 +197,7 @@ export function TopBar({
                     ? 'MAX'
                     : `+${Math.max(0, flow).toFixed(1)}/s`;
                 const flowColor = isDraining
-                  ? 'text-rose-400 font-bold'
+                  ? 'text-rose-400'
                   : isFull
                     ? 'text-slate-400'
                     : 'text-emerald-400';
@@ -199,44 +205,37 @@ export function TopBar({
                 return (
                   <div
                     key={meta.key}
-                    title={`${meta.title} (${Math.floor(stock)} / ${cap})`}
-                    className={`flex flex-col gap-0.5 rounded-lg border px-2 py-1 min-w-[110px] transition ${
+                    className={`flex flex-col gap-0.5 rounded-lg border px-2 py-0.5 min-w-[96px] transition ${
                       isDraining
-                        ? 'stock-alert-pulse bg-rose-950/55 border-rose-500/80'
+                        ? 'stock-alert-pulse bg-rose-950/60 border-rose-500/80'
                         : enabled
-                          ? 'border-slate-700/80 bg-slate-800/70'
-                          : 'border-slate-700/50 bg-slate-900/60 opacity-65'
+                          ? 'border-slate-700/80 bg-slate-800/65'
+                          : 'border-slate-700/50 bg-slate-900/55 opacity-60'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                    <div className="flex items-center justify-between gap-1 text-[9.5px]">
                       <span className={`font-bold ${meta.accentClass}`}>{meta.shortLabel}</span>
                       <span className={`font-mono font-semibold ${flowColor}`}>{flowLabel}</span>
                       <button
                         type="button"
                         onClick={() => onToggleStockUse(meta.key)}
-                        className={`rounded px-1 py-0.2 text-[9px] font-bold leading-tight transition cursor-pointer ${
+                        title={enabled ? 'Désactiver au combat' : 'Activer au combat'}
+                        className={`h-2.5 w-2.5 rounded-full transition cursor-pointer ${
                           enabled
-                            ? 'bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/35'
-                            : 'bg-slate-700 text-slate-400 hover:bg-slate-600'
+                            ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'
+                            : 'bg-slate-600'
                         }`}
-                        title={
-                          enabled
-                            ? 'Utilisation au combat activée (cliquer pour couper)'
-                            : 'Utilisation au combat coupée (cliquer pour activer)'
-                        }
-                      >
-                        {enabled ? 'ON' : 'OFF'}
-                      </button>
+                      />
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-950/90">
+                    <div className="flex items-center gap-1">
+                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-slate-950">
                         <div
-                          className={`h-full rounded-full bg-gradient-to-r ${meta.barClass} transition-[width] duration-100`}
+                          className={`h-full rounded-full bg-gradient-to-r ${meta.barClass}`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                      <span className="font-mono text-[9px] text-slate-300 min-w-[38px] text-right">
-                        {Math.floor(stock)}/{cap}
+                      <span className="font-mono text-[8.5px] text-slate-300">
+                        {Math.floor(stock)}
                       </span>
                     </div>
                   </div>
@@ -244,34 +243,6 @@ export function TopBar({
               })}
             </div>
           </>
-        )}
-      </div>
-
-      {/* Right utility pill */}
-      <div className="it-panel pointer-events-auto flex items-center gap-2 rounded-xl px-2.5 py-1.5">
-        <div className="text-right leading-tight pr-1">
-          <div className="font-mono text-xs font-bold text-slate-100">
-            {formatClock(snapshot.elapsedSec)}
-          </div>
-          <div className="font-mono text-[10px] text-slate-400">{fps} FPS</div>
-        </div>
-        <AudioControls settings={audioSettings} onChange={onAudioChange} />
-        <button
-          type="button"
-          onClick={onGoHome}
-          className="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-[#e7b94f] cursor-pointer"
-          title="Retour à l'écran d'accueil"
-        >
-          Menu
-        </button>
-        {!snapshot.isMultiplayer && (
-          <button
-            type="button"
-            onClick={onRestart}
-            className="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-[#e7b94f] cursor-pointer"
-          >
-            Rejouer
-          </button>
         )}
       </div>
     </header>

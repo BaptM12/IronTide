@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SoundEngine, type AudioSettings } from './audio/SoundEngine';
-import { AI, COMBAT, type BuildingTypeId, type MapPresetId } from './config/balance';
+import {
+  AI,
+  COMBAT,
+  type BuildingTypeId,
+  type MapPresetId,
+  type TechCategory,
+  type TechId,
+} from './config/balance';
 import { GameEngine } from './engine/GameEngine';
 import type {
   ActionFailureReason,
@@ -19,24 +26,29 @@ import {
 import { getClientId } from './net/supabaseClient';
 import { BottomPanel } from './ui/BottomPanel';
 import { EndScreen } from './ui/EndScreen';
-import { GameCanvas } from './ui/GameCanvas';
+import { GameCanvas, type GameCanvasHandle } from './ui/GameCanvas';
 import { HomeScreen } from './ui/HomeScreen';
 import { Leaderboard } from './ui/Leaderboard';
 import { LobbyScreen } from './ui/LobbyScreen';
+import { TechModal } from './ui/TechModal';
 import { TopBar } from './ui/TopBar';
 
 type AppScreen = 'HOME' | 'LOBBY' | 'GAME';
 
 const FAILURE_MESSAGES: Partial<Record<ActionFailureReason, string>> = {
   WATER_TILE: 'Zone maritime : cliquez sur un territoire terrestre.',
-  INSUFFICIENT_TROOPS: 'Troupes insuffisantes pour lancer cette offensive.',
+  INSUFFICIENT_TROOPS: 'Troupes insuffisantes pour cette action.',
   NO_BORDER: 'Aucune frontière terrestre partagée (et cible non côtière).',
   NO_COAST: 'Aucun port côtier disponible pour lancer un débarquement.',
   NO_SEA_ROUTE: 'Aucune route maritime praticable vers cette côte.',
-  INSUFFICIENT_GOLD: 'Or insuffisant pour construire cette usine.',
-  NOT_OWNED: 'Vous devez construire sur un territoire vous appartenant.',
+  INSUFFICIENT_GOLD: 'Or insuffisant.',
+  NOT_OWNED: 'Vous devez construire sur votre territoire.',
   TOO_CLOSE_BUILDING: 'Trop proche d’un autre bâtiment existant.',
   BUILDING_EXISTS: 'Un bâtiment occupe déjà cette tuile.',
+  TECH_LOCKED: 'Recherchez « Tours Radar » dans l’arbre Civil.',
+  TECH_BUSY: 'Un emplacement de recherche est déjà occupé.',
+  TECH_PREREQ: 'Prérequis technologique manquant.',
+  TECH_EXCLUSIVE: 'Exclu par votre choix de doctrine.',
 };
 
 export function App() {
@@ -52,16 +64,14 @@ export function App() {
   const engine = engineRef.current;
 
   const soundRef = useRef<SoundEngine | null>(null);
-  if (!soundRef.current) {
-    soundRef.current = new SoundEngine();
-  }
+  if (!soundRef.current) soundRef.current = new SoundEngine();
   const sound = soundRef.current;
 
   const lobbyServiceRef = useRef<LobbyService | null>(null);
-  if (!lobbyServiceRef.current) {
-    lobbyServiceRef.current = new LobbyService();
-  }
+  if (!lobbyServiceRef.current) lobbyServiceRef.current = new LobbyService();
   const lobbyService = lobbyServiceRef.current;
+
+  const canvasHandleRef = useRef<GameCanvasHandle | null>(null);
 
   const initialLobbyParam =
     typeof window !== 'undefined'
@@ -72,6 +82,8 @@ export function App() {
   const [snapshot, setSnapshot] = useState<GameSnapshot>(() => engine.getSnapshot());
   const [attackRatio, setAttackRatio] = useState<number>(COMBAT.ATTACK_RATIO_DEFAULT);
   const [buildMode, setBuildMode] = useState<BuildingTypeId | null>(null);
+  const [techOpen, setTechOpen] = useState(false);
+  const [techTab, setTechTab] = useState<TechCategory>('military');
   const [hoverTile, setHoverTile] = useState<TileHoverInfo | null>(null);
   const [fps, setFps] = useState<number>(60);
   const [toast, setToast] = useState<string | null>(null);
@@ -91,11 +103,8 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
-  // Unlock Web Audio on first user interaction anywhere in app
   useEffect(() => {
-    const onFirstGesture = () => {
-      sound.unlock();
-    };
+    const onFirstGesture = () => sound.unlock();
     window.addEventListener('pointerdown', onFirstGesture, { once: true });
     window.addEventListener('keydown', onFirstGesture, { once: true });
     return () => {
@@ -117,7 +126,8 @@ export function App() {
     (events: EngineSoundEvent[], inCombat: boolean) => {
       sound.setCombatIntensity(inCombat);
       for (let i = 0; i < events.length; i++) {
-        sound.play(events[i]);
+        const ev = events[i];
+        sound.play(ev === 'tech_done' ? 'factory_captured' : ev);
       }
     },
     [sound]
@@ -176,6 +186,24 @@ export function App() {
     [dispatchCommand]
   );
 
+  const handleStartTech = useCallback(
+    (techId: TechId) => {
+      const res = dispatchCommand({ type: 'START_TECH', techId });
+      handleActionResult(res);
+      syncSnapshot();
+    },
+    [dispatchCommand, handleActionResult, syncSnapshot]
+  );
+
+  const handleOpenTech = useCallback(
+    (tab: TechCategory) => {
+      sound.play('click');
+      setTechTab(tab);
+      setTechOpen(true);
+    },
+    [sound]
+  );
+
   const handleChangeMapPreset = (preset: MapPresetId) => {
     sound.play('click');
     setMapPreset(preset);
@@ -206,6 +234,7 @@ export function App() {
       botCount,
     });
     setBuildMode(null);
+    setTechOpen(false);
     setHoverTile(null);
     setToast(null);
     setResetSignal((n) => n + 1);
@@ -224,6 +253,7 @@ export function App() {
       botCount,
     });
     setBuildMode(null);
+    setTechOpen(false);
     setResetSignal((n) => n + 1);
     setHoverTile(null);
     setToast(null);
@@ -235,6 +265,7 @@ export function App() {
     void lobbyService.unsubscribe();
     sound.setCombatIntensity(false);
     setBuildMode(null);
+    setTechOpen(false);
     setHoverTile(null);
     setToast(null);
     engine.reset({
@@ -254,7 +285,6 @@ export function App() {
       sound.play('spawn');
       const localClientId = getClientId();
 
-      // Re-subscribe with live command handler for gameplay phase
       lobbyService.subscribeToLobby(lobby.id, {
         onLobbyUpdated: () => {},
         onPlayersChanged: () => {},
@@ -274,6 +304,7 @@ export function App() {
       setMapPreset(payload.mapPreset);
       setSeed(payload.seed);
       setBuildMode(null);
+      setTechOpen(false);
       setHoverTile(null);
       setToast(null);
       setResetSignal((n) => n + 1);
@@ -335,8 +366,8 @@ export function App() {
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#050c17]">
-      {/* Live strategic canvas runs underneath all screens */}
       <GameCanvas
+        ref={canvasHandleRef}
         engine={engine}
         attackRatio={attackRatio}
         buildMode={buildMode}
@@ -348,6 +379,7 @@ export function App() {
         onFps={setFps}
         onAttackRatioShortcut={setAttackRatio}
         onBuildModeShortcut={setBuildMode}
+        onOpenTechShortcut={handleOpenTech}
         onMapAttack={handleMapAttack}
         onPlaceBuilding={handlePlaceBuilding}
         onSoundEvents={handleSoundEvents}
@@ -396,16 +428,22 @@ export function App() {
         <>
           <TopBar
             snapshot={snapshot}
-            fps={fps}
             audioSettings={audioSettings}
             onAudioChange={handleAudioChange}
             onNewMap={handleNewRandomMap}
             onGoHome={handleGoHome}
-            onRestart={handleNewRandomMap}
             onToggleStockUse={handleToggleStockUse}
+            onOpenTechMil={() => handleOpenTech('military')}
           />
 
-          <Leaderboard snapshot={snapshot} />
+          <Leaderboard
+            snapshot={snapshot}
+            fps={fps}
+            audioSettings={audioSettings}
+            onAudioChange={handleAudioChange}
+            onGoHome={handleGoHome}
+            onRestart={handleNewRandomMap}
+          />
 
           <BottomPanel
             snapshot={snapshot}
@@ -419,9 +457,27 @@ export function App() {
             onSliderChange={handleSliderChange}
             onToggleLock={handleToggleLock}
             onToggleBuildMode={handleToggleBuildMode}
+            onOpenTech={handleOpenTech}
+            onZoomIn={() => canvasHandleRef.current?.zoomIn()}
+            onZoomOut={() => canvasHandleRef.current?.zoomOut()}
+            onResetView={() => canvasHandleRef.current?.resetView()}
           />
 
-          <EndScreen snapshot={snapshot} onReplay={snapshot.isMultiplayer ? handleGoHome : handleNewRandomMap} />
+          {snapshot.playerTech && (
+            <TechModal
+              open={techOpen}
+              tab={techTab}
+              techSnapshot={snapshot.playerTech}
+              onChangeTab={setTechTab}
+              onStartTech={handleStartTech}
+              onClose={() => setTechOpen(false)}
+            />
+          )}
+
+          <EndScreen
+            snapshot={snapshot}
+            onReplay={snapshot.isMultiplayer ? handleGoHome : handleNewRandomMap}
+          />
         </>
       )}
     </main>

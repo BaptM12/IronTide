@@ -1,4 +1,4 @@
-import type { BuildingTypeId, MapPresetId, TerrainId } from '../config/balance';
+import type { AIArchetype, BuildingTypeId, MapPresetId, TechId, TerrainId } from '../config/balance';
 import type { FrontierHeap } from './FrontierHeap';
 
 export type GamePhase = 'SPAWN' | 'PLAYING' | 'ENDED';
@@ -33,6 +33,19 @@ export interface StockToggles {
   ground: boolean;
   air: boolean;
   aa: boolean;
+}
+
+export interface ActiveResearch {
+  techId: TechId;
+  remainingSec: number;
+  totalSec: number;
+}
+
+export interface GameFeedEvent {
+  id: number;
+  text: string;
+  kind: 'elimination' | 'tech' | 'alert' | 'capture';
+  tick: number;
 }
 
 export interface Building {
@@ -81,6 +94,7 @@ export type EngineSoundEvent =
   | 'aa_flak'
   | 'factory_captured'
   | 'factory_destroyed'
+  | 'tech_done'
   | 'victory'
   | 'defeat';
 
@@ -97,6 +111,7 @@ export type MultiplayerCommand =
   | { type: 'SLIDER'; line: ProductionLine; value: number }
   | { type: 'LOCK'; line: ProductionLine }
   | { type: 'TOGGLE_STOCK'; line: ProductionLine }
+  | { type: 'START_TECH'; techId: TechId }
   | { type: 'CANCEL_ATTACK'; attackId: number }
   | { type: 'CANCEL_NAVAL'; navalId: number };
 
@@ -112,7 +127,12 @@ export type ActionFailureReason =
   | 'INSUFFICIENT_GOLD'
   | 'NOT_OWNED'
   | 'TOO_CLOSE_BUILDING'
-  | 'BUILDING_EXISTS';
+  | 'BUILDING_EXISTS'
+  | 'TECH_LOCKED'
+  | 'TECH_BUSY'
+  | 'TECH_ALREADY_DONE'
+  | 'TECH_PREREQ'
+  | 'TECH_EXCLUSIVE';
 
 export interface ActionResult {
   ok: boolean;
@@ -139,40 +159,63 @@ export interface Faction {
   tileCount: number;
   coastalCount: number;
   peakTileCount: number;
-  /** Economy & industrial production (Phase 2) */
+  /** Economy & buildings (Phase 2 & 4) */
   gold: number;
   goldPerSec: number;
   civCount: number;
   milCount: number;
+  fortCount: number;
+  radarCount: number;
   milCapacity: number;
   stockCap: number;
   sliders: ProductionSliders;
   locks: ProductionLocks;
+  unlockedLines: StockToggles;
   efficiency: ProductionEfficiency;
   stocks: StockTriplet;
   prodPerSec: StockTriplet;
   netFlowPerSec: StockTriplet;
   useStock: StockToggles;
-  /** Tactical combat modifiers & consumption (Phase 3) */
+  /** Dual Tech Tree (Phase 4) */
+  completedTechs: TechId[];
+  activeMilTech: ActiveResearch | null;
+  activeCivTech: ActiveResearch | null;
+  /** Derived combat & economic tech modifiers */
   techGroundBonus: number;
   techAirBonus: number;
   techAAReduction: number;
   techAALethalityMultiplier: number;
+  plainsSpeedMult: number;
+  attackLossMult: number;
+  tacticalBombing: boolean;
+  aaConsumptionMult: number;
+  attackSpeedMult: number;
+  stockConsumptionMult: number;
+  globalDefenseMult: number;
+  civGoldMult: number;
+  milCapMult: number;
+  effClimbMult: number;
+  stockCapMult: number;
+  factoryCostMult: number;
+  troopCapMult: number;
+  radarUnlocked: boolean;
+  intelProductionUnlocked: boolean;
+  intelAlertUnlocked: boolean;
   combatConsumed: StockTriplet;
-  /** Accumulated coordinate sums for centroid calculation */
+  /** Coordinates & bounds */
   sumX: number;
   sumY: number;
   minX: number;
   maxX: number;
   minY: number;
   maxY: number;
-  /** Validated internal cell for drawing nation label */
   labelX: number;
   labelY: number;
-  /** AI scheduling */
+  /** AI scheduling & reactive state */
+  archetype: AIArchetype;
   nextDecisionTick: number;
-  /** Tick of last incoming enemy attack */
   lastAttackedTick: number;
+  lastHitByAirTick: number;
 }
 
 export interface ActiveAttack {
@@ -229,17 +272,34 @@ export interface PlayerEconomySnapshot {
   goldPerSec: number;
   civCount: number;
   milCount: number;
+  fortCount: number;
+  radarCount: number;
   civCost: number;
   milCost: number;
+  fortCost: number;
+  radarCost: number;
+  radarUnlocked: boolean;
   milCapacity: number;
   stockCap: number;
   sliders: ProductionSliders;
   locks: ProductionLocks;
+  unlockedLines: StockToggles;
   efficiency: ProductionEfficiency;
   stocks: StockTriplet;
   prodPerSec: StockTriplet;
   netFlowPerSec: StockTriplet;
   useStock: StockToggles;
+}
+
+export interface PlayerTechSnapshot {
+  completedTechs: TechId[];
+  activeMilTech: ActiveResearch | null;
+  activeCivTech: ActiveResearch | null;
+  maxTroops: number;
+  troops: number;
+  gold: number;
+  intelProductionUnlocked: boolean;
+  intelAlertUnlocked: boolean;
 }
 
 export interface AttackSummary {
@@ -270,12 +330,21 @@ export interface GameSnapshot {
   totalLandTiles: number;
   playerFaction: FactionSummary | null;
   playerEconomy: PlayerEconomySnapshot | null;
+  playerTech: PlayerTechSnapshot | null;
   factions: FactionSummary[];
   playerAttacks: AttackSummary[];
   playerTransports: NavalSummary[];
+  feedEvents: GameFeedEvent[];
   winnerId: number | null;
   winnerName: string | null;
   playerWon: boolean;
+}
+
+export interface RadarIntel {
+  stocks: StockTriplet;
+  civCount: number;
+  milCount: number;
+  airThreat: boolean;
 }
 
 export interface TileHoverInfo {
@@ -292,6 +361,7 @@ export interface TileHoverInfo {
   isCoastal: boolean;
   buildingType: BuildingTypeId;
   buildingLabel: string | null;
+  radarIntel: RadarIntel | null;
 }
 
 export interface EngineResetOptions {
