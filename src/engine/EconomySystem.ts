@@ -1,9 +1,12 @@
 import {
   BuildingType,
+  DIPLOMACY,
   ECONOMY,
   TACTICAL_COMBAT,
   TerrainType,
+  UNIT_DEFS,
   type BuildingTypeId,
+  type UnitTypeId,
 } from '../config/balance';
 import type { MapGrid } from './MapGrid';
 import type { Mulberry32 } from './prng';
@@ -48,6 +51,13 @@ export function computeFactoryCost(
         costMult
     );
   }
+  if (type === BuildingType.CITY) {
+    return Math.round(
+      ECONOMY.CITY.baseCost *
+        (1 + ECONOMY.CITY.costScaling * existingCount) *
+        costMult
+    );
+  }
   if (type === BuildingType.FORT) {
     return Math.round(
       ECONOMY.FORT.baseCost * (1 + ECONOMY.FORT.costScaling * existingCount)
@@ -58,15 +68,40 @@ export function computeFactoryCost(
       ECONOMY.RADAR.baseCost * (1 + ECONOMY.RADAR.costScaling * existingCount)
     );
   }
+  if (type === BuildingType.AA_BATTERY) {
+    return Math.round(
+      ECONOMY.AA_BATTERY.baseCost * (1 + ECONOMY.AA_BATTERY.costScaling * existingCount)
+    );
+  }
   return Infinity;
 }
 
 export function getBuildingLabel(type: BuildingTypeId): string | null {
   if (type === BuildingType.CIV_FACTORY) return ECONOMY.CIV_FACTORY.label;
   if (type === BuildingType.MIL_FACTORY) return ECONOMY.MIL_FACTORY.label;
+  if (type === BuildingType.CITY) return ECONOMY.CITY.label;
   if (type === BuildingType.FORT) return ECONOMY.FORT.label;
   if (type === BuildingType.RADAR) return ECONOMY.RADAR.label;
+  if (type === BuildingType.AA_BATTERY) return ECONOMY.AA_BATTERY.label;
   return null;
+}
+
+export function getTotalUnitCount(faction: Faction): number {
+  return (
+    faction.units.tank +
+    faction.units.artillery +
+    faction.units.aircraft +
+    faction.units.aa
+  );
+}
+
+export function computeUnitUpkeepPerSec(faction: Faction): number {
+  return (
+    faction.units.tank * UNIT_DEFS.tank.upkeepPerSec +
+    faction.units.artillery * UNIT_DEFS.artillery.upkeepPerSec +
+    faction.units.aircraft * UNIT_DEFS.aircraft.upkeepPerSec +
+    faction.units.aa * UNIT_DEFS.aa.upkeepPerSec
+  );
 }
 
 /**
@@ -163,12 +198,14 @@ export class EconomySystem {
   readonly buildingsById: (Building | undefined)[] = [];
   readonly recentEffects: BuildingEffect[] = [];
   private nextBuildingId = 1;
+  private nextQueueId = 1;
 
   reset(): void {
     this.buildings.length = 0;
     this.buildingsById.length = 0;
     this.recentEffects.length = 0;
     this.nextBuildingId = 1;
+    this.nextQueueId = 1;
   }
 
   initFactionEconomy(faction: Faction, customSliders?: ProductionSliders): void {
@@ -187,6 +224,18 @@ export class EconomySystem {
     faction.milCount = 0;
     faction.fortCount = 0;
     faction.radarCount = 0;
+    faction.cityCount = 0;
+    faction.aaBatteryCount = 0;
+    faction.upkeepPerSec = 0;
+    faction.unitCap = ECONOMY.BASE_UNIT_CAP;
+    faction.prodPerSecTotal = ECONOMY.BASE_PROD_PER_SEC;
+    faction.units = { tank: 0, artillery: 0, aircraft: 0, aa: 0 };
+    faction.productionQueue = [];
+    faction.autoProduce = null;
+    faction.allies = [];
+    faction.traitorUntilTick = -1;
+    faction.betrayedBy = [];
+    faction.lastAirStrikeTick = -9999;
     faction.milCapacity = ECONOMY.BASE_MIL_CAPACITY;
     faction.stockCap = ECONOMY.BASE_STOCK_CAP;
     faction.sliders = baseSliders;
@@ -233,6 +282,10 @@ export class EconomySystem {
       ECONOMY.BASE_MIL_CAPACITY +
       faction.milCount * ECONOMY.MIL_FACTORY.capacityBonus * faction.milCapMult;
     faction.milCapacity = Math.round(rawCap);
+    faction.unitCap = ECONOMY.BASE_UNIT_CAP + faction.milCount * ECONOMY.MIL_FACTORY.unitCapBonus;
+    faction.prodPerSecTotal =
+      ECONOMY.BASE_PROD_PER_SEC +
+      faction.milCount * ECONOMY.MIL_FACTORY.prodPerSec * faction.milCapMult;
     faction.stockCap = Math.round(
       (ECONOMY.BASE_STOCK_CAP + faction.milCount * ECONOMY.MIL_FACTORY.stockCapBonus) *
         faction.stockCapMult
@@ -253,9 +306,87 @@ export class EconomySystem {
   private getBuildingCount(faction: Faction, type: BuildingTypeId): number {
     if (type === BuildingType.CIV_FACTORY) return faction.civCount;
     if (type === BuildingType.MIL_FACTORY) return faction.milCount;
+    if (type === BuildingType.CITY) return faction.cityCount;
     if (type === BuildingType.FORT) return faction.fortCount;
     if (type === BuildingType.RADAR) return faction.radarCount;
+    if (type === BuildingType.AA_BATTERY) return faction.aaBatteryCount;
     return 0;
+  }
+
+  countEncircledBuildings(grid: MapGrid, ownerId: number, type: BuildingTypeId): number {
+    let count = 0;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.ownerId === ownerId && b.type === type && grid.encircled[b.cellIdx] === 1) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  queueUnit(faction: Faction, unitType: UnitTypeId): ActionResult {
+    if (!faction.alive) return { ok: false, reason: 'FACTION_DEAD' };
+    const def = UNIT_DEFS[unitType];
+    if (!def) return { ok: false, reason: 'INVALID_PHASE' };
+    if (def.techRequired && !faction.completedTechs.includes(def.techRequired)) {
+      return { ok: false, reason: 'TECH_LOCKED' };
+    }
+    if (faction.productionQueue.length >= ECONOMY.MAX_QUEUE_LENGTH) {
+      return { ok: false, reason: 'QUEUE_FULL' };
+    }
+    const totalPending = getTotalUnitCount(faction) + faction.productionQueue.length;
+    if (totalPending >= faction.unitCap) {
+      return { ok: false, reason: 'UNIT_CAP' };
+    }
+    if (faction.gold < def.goldCost) {
+      return { ok: false, reason: 'INSUFFICIENT_GOLD' };
+    }
+
+    faction.gold -= def.goldCost;
+    faction.productionQueue.push({
+      id: this.nextQueueId++,
+      unitType,
+      progress: 0,
+      totalCost: def.prodCost,
+    });
+    return { ok: true };
+  }
+
+  cancelQueueItem(faction: Faction, itemId: number): boolean {
+    const idx = faction.productionQueue.findIndex((q) => q.id === itemId);
+    if (idx === -1) return false;
+    const item = faction.productionQueue.splice(idx, 1)[0];
+    const def = UNIT_DEFS[item.unitType];
+    if (def) {
+      faction.gold += Math.round(def.goldCost * 0.75);
+    }
+    return true;
+  }
+
+  setAutoProduce(faction: Faction, unitType: UnitTypeId | null): ActionResult {
+    if (unitType === null) {
+      faction.autoProduce = null;
+      return { ok: true };
+    }
+    const def = UNIT_DEFS[unitType];
+    if (!def) return { ok: false, reason: 'INVALID_PHASE' };
+    if (def.techRequired && !faction.completedTechs.includes(def.techRequired)) {
+      return { ok: false, reason: 'TECH_LOCKED' };
+    }
+    faction.autoProduce = faction.autoProduce === unitType ? null : unitType;
+    return { ok: true };
+  }
+
+  hasFriendlyAABatteryNear(x: number, y: number, ownerId: number): boolean {
+    const rSq = ECONOMY.AA_BATTERY.radius * ECONOMY.AA_BATTERY.radius;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (b.type !== BuildingType.AA_BATTERY || b.ownerId !== ownerId) continue;
+      const dx = b.x - x;
+      const dy = b.y - y;
+      if (dx * dx + dy * dy <= rSq) return true;
+    }
+    return false;
   }
 
   setFactionSlider(faction: Faction, line: ProductionLine, targetPct: number): void {
@@ -354,8 +485,10 @@ export class EconomySystem {
     if (owner) {
       if (b.type === BuildingType.CIV_FACTORY) owner.civCount = Math.max(0, owner.civCount - 1);
       else if (b.type === BuildingType.MIL_FACTORY) owner.milCount = Math.max(0, owner.milCount - 1);
+      else if (b.type === BuildingType.CITY) owner.cityCount = Math.max(0, owner.cityCount - 1);
       else if (b.type === BuildingType.FORT) owner.fortCount = Math.max(0, owner.fortCount - 1);
       else if (b.type === BuildingType.RADAR) owner.radarCount = Math.max(0, owner.radarCount - 1);
+      else if (b.type === BuildingType.AA_BATTERY) owner.aaBatteryCount = Math.max(0, owner.aaBatteryCount - 1);
       this.recomputeCaps(owner);
     }
 
@@ -383,6 +516,9 @@ export class EconomySystem {
     if (!faction.alive) return { ok: false, reason: 'FACTION_DEAD' };
     if (type === BuildingType.NONE) return { ok: false, reason: 'INVALID_PHASE' };
     if (type === BuildingType.RADAR && !faction.radarUnlocked) {
+      return { ok: false, reason: 'TECH_LOCKED' };
+    }
+    if (type === BuildingType.AA_BATTERY && !faction.completedTechs.includes('mil_aa_1')) {
       return { ok: false, reason: 'TECH_LOCKED' };
     }
 
@@ -448,8 +584,10 @@ export class EconomySystem {
 
     if (type === BuildingType.CIV_FACTORY) faction.civCount++;
     else if (type === BuildingType.MIL_FACTORY) faction.milCount++;
+    else if (type === BuildingType.CITY) faction.cityCount++;
     else if (type === BuildingType.FORT) faction.fortCount++;
     else if (type === BuildingType.RADAR) faction.radarCount++;
+    else if (type === BuildingType.AA_BATTERY) faction.aaBatteryCount++;
 
     this.recomputeCaps(faction);
     return { ok: true };
@@ -480,7 +618,9 @@ export class EconomySystem {
         ? ECONOMY.CIV_FACTORY.captureChance
         : b.type === BuildingType.MIL_FACTORY
           ? ECONOMY.MIL_FACTORY.captureChance
-          : 0; // Forts & Radars are always destroyed on capture
+          : b.type === BuildingType.CITY
+            ? ECONOMY.CITY.captureChance
+            : 0; // Forts, Radars & AA Batteries are destroyed on capture
 
     const captured = Boolean(
       captureChance > 0 && newOwner && newOwner.alive && rng.next() < captureChance
@@ -490,11 +630,13 @@ export class EconomySystem {
       if (oldOwner) {
         if (b.type === BuildingType.CIV_FACTORY) oldOwner.civCount = Math.max(0, oldOwner.civCount - 1);
         else if (b.type === BuildingType.MIL_FACTORY) oldOwner.milCount = Math.max(0, oldOwner.milCount - 1);
+        else if (b.type === BuildingType.CITY) oldOwner.cityCount = Math.max(0, oldOwner.cityCount - 1);
         this.recomputeCaps(oldOwner);
       }
       b.ownerId = newOwner.id;
       if (b.type === BuildingType.CIV_FACTORY) newOwner.civCount++;
       else if (b.type === BuildingType.MIL_FACTORY) newOwner.milCount++;
+      else if (b.type === BuildingType.CITY) newOwner.cityCount++;
       this.recomputeCaps(newOwner);
       this.recentEffects.push({
         x: b.x,
@@ -512,37 +654,68 @@ export class EconomySystem {
     factions: readonly Faction[],
     dtSec: number,
     tickNumber: number,
-    grid?: MapGrid
+    grid?: MapGrid,
+    onUnitProduced?: (faction: Faction, unitType: UnitTypeId) => void
   ): void {
     for (let i = 0; i < factions.length; i++) {
       const f = factions[i];
       if (!f.alive) continue;
 
-      // Encircled pockets stop generating gold and encircled civ factories go offline
+      // Encircled pockets stop generating gold and encircled buildings go offline
       const productiveTiles = Math.max(0, f.tileCount - f.encircledTileCount);
       let activeCiv = f.civCount;
+      let activeCities = f.cityCount;
+      let activeMil = f.milCount;
       if (grid && f.encircledTileCount > 0) {
-        let encircledCiv = 0;
-        for (let bi = 0; bi < this.buildings.length; bi++) {
-          const b = this.buildings[bi];
-          if (
-            b.ownerId === f.id &&
-            b.type === BuildingType.CIV_FACTORY &&
-            grid.encircled[b.cellIdx] === 1
-          ) {
-            encircledCiv++;
-          }
-        }
-        activeCiv = Math.max(0, f.civCount - encircledCiv);
+        activeCiv = Math.max(
+          0,
+          f.civCount - this.countEncircledBuildings(grid, f.id, BuildingType.CIV_FACTORY)
+        );
+        activeCities = Math.max(
+          0,
+          f.cityCount - this.countEncircledBuildings(grid, f.id, BuildingType.CITY)
+        );
+        activeMil = Math.max(
+          0,
+          f.milCount - this.countEncircledBuildings(grid, f.id, BuildingType.MIL_FACTORY)
+        );
       }
 
-      f.goldPerSec =
-        ECONOMY.BASE_GOLD_PER_SEC +
-        productiveTiles * ECONOMY.GOLD_PER_TILE_PER_SEC +
-        activeCiv * ECONOMY.CIV_FACTORY.goldPerSec * f.civGoldMult;
-      f.gold += f.goldPerSec * dtSec;
+      const tradeMult = 1 + f.allies.length * DIPLOMACY.TRADE_GOLD_BONUS_PER_ALLY;
+      const grossGoldPerSec =
+        (ECONOMY.BASE_GOLD_PER_SEC +
+          productiveTiles * ECONOMY.GOLD_PER_TILE_PER_SEC +
+          activeCiv * ECONOMY.CIV_FACTORY.goldPerSec * f.civGoldMult +
+          activeCities * ECONOMY.CITY.goldPerSec) *
+        tradeMult;
+
+      f.upkeepPerSec = computeUnitUpkeepPerSec(f);
+      f.goldPerSec = grossGoldPerSec - f.upkeepPerSec;
+      f.gold = Math.max(0, f.gold + f.goldPerSec * dtSec);
 
       this.recomputeCaps(f);
+      f.prodPerSecTotal =
+        ECONOMY.BASE_PROD_PER_SEC +
+        activeMil * ECONOMY.MIL_FACTORY.prodPerSec * f.milCapMult;
+
+      // Advance discrete unit production queue
+      if (f.productionQueue.length > 0) {
+        const head = f.productionQueue[0];
+        head.progress += f.prodPerSecTotal * dtSec;
+        if (head.progress >= head.totalCost) {
+          f.productionQueue.shift();
+          f.units[head.unitType]++;
+          if (onUnitProduced) onUnitProduced(f, head.unitType);
+        }
+      }
+
+      // Auto-produce loop if enabled and queue is empty
+      if (f.productionQueue.length === 0 && f.autoProduce !== null) {
+        const res = this.queueUnit(f, f.autoProduce);
+        if (!res.ok && res.reason === 'TECH_LOCKED') {
+          f.autoProduce = null;
+        }
+      }
 
       const climb = ECONOMY.EFFICIENCY.CLIMB_PER_SEC * f.effClimbMult * dtSec;
       for (let l = 0; l < LINES.length; l++) {

@@ -7,15 +7,16 @@ import {
   type MapPresetId,
   type TechCategory,
   type TechId,
+  type UnitTypeId,
 } from './config/balance';
 import { GameEngine } from './engine/GameEngine';
 import type {
   ActionFailureReason,
   ActionResult,
   EngineSoundEvent,
+  FactionSummary,
   GameSnapshot,
   MultiplayerCommand,
-  ProductionLine,
   TileHoverInfo,
 } from './engine/types';
 import {
@@ -30,6 +31,7 @@ import { GameCanvas, type GameCanvasHandle } from './ui/GameCanvas';
 import { HomeScreen } from './ui/HomeScreen';
 import { Leaderboard } from './ui/Leaderboard';
 import { LobbyScreen } from './ui/LobbyScreen';
+import { NationContextMenu } from './ui/NationContextMenu';
 import { TechModal } from './ui/TechModal';
 import { TopBar } from './ui/TopBar';
 
@@ -45,10 +47,16 @@ const FAILURE_MESSAGES: Partial<Record<ActionFailureReason, string>> = {
   NOT_OWNED: 'Vous devez construire sur votre territoire.',
   TOO_CLOSE_BUILDING: 'Trop proche d’un autre bâtiment existant.',
   BUILDING_EXISTS: 'Un bâtiment occupe déjà cette tuile.',
-  TECH_LOCKED: 'Recherchez « Tours Radar » dans l’arbre Civil.',
+  TECH_LOCKED: 'Technologie requise dans l’arbre de recherche.',
   TECH_BUSY: 'Un emplacement de recherche est déjà occupé.',
   TECH_PREREQ: 'Prérequis technologique manquant.',
   TECH_EXCLUSIVE: 'Exclu par votre choix de doctrine.',
+  ALLY_BLOCKED: 'Impossible d’attaquer un allié ! Rompez l’alliance d’abord.',
+  UNIT_CAP: 'Limite d’unités atteinte : construisez des Usines Militaires.',
+  QUEUE_FULL: 'File de production pleine (max 5).',
+  NO_AIRCRAFT: 'Construisez une Escadrille dans l’onglet Unités.',
+  AIR_COOLDOWN: 'Escadrille en recharge (12s).',
+  MAX_ALLIES: 'Nombre maximum d’alliés atteint (3).',
 };
 
 export function App() {
@@ -82,6 +90,12 @@ export function App() {
   const [snapshot, setSnapshot] = useState<GameSnapshot>(() => engine.getSnapshot());
   const [attackRatio, setAttackRatio] = useState<number>(COMBAT.ATTACK_RATIO_DEFAULT);
   const [buildMode, setBuildMode] = useState<BuildingTypeId | null>(null);
+  const [airStrikeMode, setAirStrikeMode] = useState<boolean>(false);
+  const [contextTarget, setContextTarget] = useState<{
+    factionId: number;
+    x: number;
+    y: number;
+  } | null>(null);
   const [techOpen, setTechOpen] = useState(false);
   const [techTab, setTechTab] = useState<TechCategory>('military');
   const [hoverTile, setHoverTile] = useState<TileHoverInfo | null>(null);
@@ -174,6 +188,17 @@ export function App() {
     [engine, dispatchCommand, syncSnapshot]
   );
 
+  const handleMapAirStrike = useCallback(
+    (worldX: number, worldY: number): ActionResult => {
+      return dispatchCommand({
+        type: 'LAUNCH_AIR_STRIKE',
+        x: Math.floor(worldX),
+        y: Math.floor(worldY),
+      });
+    },
+    [dispatchCommand]
+  );
+
   const handlePlaceBuilding = useCallback(
     (type: BuildingTypeId, worldX: number, worldY: number): ActionResult => {
       return dispatchCommand({
@@ -184,6 +209,88 @@ export function App() {
       });
     },
     [dispatchCommand]
+  );
+
+  const handleQueueUnit = useCallback(
+    (unitType: UnitTypeId) => {
+      sound.play('click');
+      const res = dispatchCommand({ type: 'QUEUE_UNIT', unitType });
+      handleActionResult(res);
+      syncSnapshot();
+    },
+    [dispatchCommand, handleActionResult, sound, syncSnapshot]
+  );
+
+  const handleCancelQueueItem = useCallback(
+    (itemId: number) => {
+      dispatchCommand({ type: 'CANCEL_QUEUE', itemId });
+      syncSnapshot();
+    },
+    [dispatchCommand, syncSnapshot]
+  );
+
+  const handleToggleAutoProduce = useCallback(
+    (unitType: UnitTypeId) => {
+      sound.play('click');
+      const res = dispatchCommand({ type: 'SET_AUTO_PRODUCE', unitType });
+      handleActionResult(res);
+      syncSnapshot();
+    },
+    [dispatchCommand, handleActionResult, sound, syncSnapshot]
+  );
+
+  const handleProposeAlliance = useCallback(
+    (targetId: number) => {
+      sound.play('click');
+      const res = dispatchCommand({ type: 'PROPOSE_ALLIANCE', targetId });
+      handleActionResult(res);
+      syncSnapshot();
+    },
+    [dispatchCommand, handleActionResult, sound, syncSnapshot]
+  );
+
+  const handleRespondOffer = useCallback(
+    (offerId: number, accept: boolean) => {
+      sound.play('click');
+      const res = dispatchCommand({ type: 'RESPOND_ALLIANCE', offerId, accept });
+      handleActionResult(res);
+      syncSnapshot();
+    },
+    [dispatchCommand, handleActionResult, sound, syncSnapshot]
+  );
+
+  const handleBreakAlliance = useCallback(
+    (targetId: number) => {
+      sound.play('click');
+      const res = dispatchCommand({ type: 'BREAK_ALLIANCE', targetId });
+      handleActionResult(res);
+      syncSnapshot();
+    },
+    [dispatchCommand, handleActionResult, sound, syncSnapshot]
+  );
+
+  const handleSendAid = useCallback(
+    (targetId: number) => {
+      sound.play('click');
+      const res = dispatchCommand({ type: 'SEND_AID', targetId });
+      handleActionResult(res);
+      syncSnapshot();
+    },
+    [dispatchCommand, handleActionResult, sound, syncSnapshot]
+  );
+
+  const handleNationContextMenu = useCallback(
+    (factionId: number, clientX: number, clientY: number) => {
+      setContextTarget({ factionId, x: clientX, y: clientY });
+    },
+    []
+  );
+
+  const handleSelectNationFromBoard = useCallback(
+    (faction: FactionSummary, clientX: number, clientY: number) => {
+      setContextTarget({ factionId: faction.id, x: clientX - 210, y: clientY });
+    },
+    []
   );
 
   const handleStartTech = useCallback(
@@ -234,6 +341,8 @@ export function App() {
       botCount,
     });
     setBuildMode(null);
+    setAirStrikeMode(false);
+    setContextTarget(null);
     setTechOpen(false);
     setHoverTile(null);
     setToast(null);
@@ -253,6 +362,8 @@ export function App() {
       botCount,
     });
     setBuildMode(null);
+    setAirStrikeMode(false);
+    setContextTarget(null);
     setTechOpen(false);
     setResetSignal((n) => n + 1);
     setHoverTile(null);
@@ -265,6 +376,8 @@ export function App() {
     void lobbyService.unsubscribe();
     sound.setCombatIntensity(false);
     setBuildMode(null);
+    setAirStrikeMode(false);
+    setContextTarget(null);
     setTechOpen(false);
     setHoverTile(null);
     setToast(null);
@@ -330,47 +443,33 @@ export function App() {
     [dispatchCommand, syncSnapshot]
   );
 
-  const handleSliderChange = useCallback(
-    (line: ProductionLine, value: number) => {
-      dispatchCommand({ type: 'SLIDER', line, value });
-      syncSnapshot();
-    },
-    [dispatchCommand, syncSnapshot]
-  );
-
-  const handleToggleLock = useCallback(
-    (line: ProductionLine) => {
-      sound.play('click');
-      dispatchCommand({ type: 'LOCK', line });
-      syncSnapshot();
-    },
-    [dispatchCommand, sound, syncSnapshot]
-  );
-
-  const handleToggleStockUse = useCallback(
-    (line: ProductionLine) => {
-      sound.play('click');
-      dispatchCommand({ type: 'TOGGLE_STOCK', line });
-      syncSnapshot();
-    },
-    [dispatchCommand, sound, syncSnapshot]
-  );
-
   const handleToggleBuildMode = useCallback(
     (type: BuildingTypeId) => {
       sound.play('click');
+      setAirStrikeMode(false);
       setBuildMode((cur) => (cur === type ? null : type));
     },
     [sound]
   );
 
+  const handleToggleAirStrikeMode = useCallback(() => {
+    sound.play('click');
+    setBuildMode(null);
+    setAirStrikeMode((v) => !v);
+  }, [sound]);
+
+  const contextFaction = contextTarget
+    ? snapshot.factions.find((f) => f.id === contextTarget.factionId) ?? null
+    : null;
+
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#050c17]">
+    <main className="relative h-screen w-screen overflow-hidden bg-[#1b629c]">
       <GameCanvas
         ref={canvasHandleRef}
         engine={engine}
         attackRatio={attackRatio}
         buildMode={buildMode}
+        airStrikeMode={airStrikeMode}
         resetSignal={resetSignal}
         showOverlays={screen === 'GAME'}
         onSnapshot={syncSnapshot}
@@ -379,9 +478,12 @@ export function App() {
         onFps={setFps}
         onAttackRatioShortcut={setAttackRatio}
         onBuildModeShortcut={setBuildMode}
+        onAirStrikeModeShortcut={setAirStrikeMode}
         onOpenTechShortcut={handleOpenTech}
         onMapAttack={handleMapAttack}
+        onMapAirStrike={handleMapAirStrike}
         onPlaceBuilding={handlePlaceBuilding}
+        onNationContextMenu={handleNationContextMenu}
         onSoundEvents={handleSoundEvents}
       />
 
@@ -432,8 +534,6 @@ export function App() {
             onAudioChange={handleAudioChange}
             onNewMap={handleNewRandomMap}
             onGoHome={handleGoHome}
-            onToggleStockUse={handleToggleStockUse}
-            onOpenTechMil={() => handleOpenTech('military')}
           />
 
           <Leaderboard
@@ -443,25 +543,67 @@ export function App() {
             onAudioChange={handleAudioChange}
             onGoHome={handleGoHome}
             onRestart={handleNewRandomMap}
+            onSelectNation={handleSelectNationFromBoard}
+            onRespondOffer={handleRespondOffer}
           />
 
           <BottomPanel
             snapshot={snapshot}
             attackRatio={attackRatio}
             buildMode={buildMode}
+            airStrikeMode={airStrikeMode}
             hoverTile={hoverTile}
             toast={toast}
             onChangeAttackRatio={setAttackRatio}
             onCancelAttack={handleCancelAttack}
             onCancelNaval={handleCancelNaval}
-            onSliderChange={handleSliderChange}
-            onToggleLock={handleToggleLock}
             onToggleBuildMode={handleToggleBuildMode}
+            onToggleAirStrikeMode={handleToggleAirStrikeMode}
+            onQueueUnit={handleQueueUnit}
+            onCancelQueueItem={handleCancelQueueItem}
+            onToggleAutoProduce={handleToggleAutoProduce}
             onOpenTech={handleOpenTech}
+            onProposeAlliance={handleProposeAlliance}
+            onRespondOffer={handleRespondOffer}
+            onBreakAlliance={handleBreakAlliance}
+            onSendAid={handleSendAid}
             onZoomIn={() => canvasHandleRef.current?.zoomIn()}
             onZoomOut={() => canvasHandleRef.current?.zoomOut()}
             onResetView={() => canvasHandleRef.current?.resetView()}
           />
+
+          {contextTarget && contextFaction && (
+            <NationContextMenu
+              faction={contextFaction}
+              x={contextTarget.x}
+              y={contextTarget.y}
+              canAirStrike={(snapshot.playerEconomy?.units.aircraft ?? 0) > 0}
+              airStrikeCooldownSec={snapshot.playerEconomy?.airStrikeCooldownSec ?? 0}
+              isPendingOutgoing={
+                snapshot.playerDiplomacy?.outgoingTargetIds.includes(contextFaction.id) ?? false
+              }
+              onAttack={() => {
+                const fObj = engine.factionsById[contextFaction.id];
+                if (fObj) {
+                  const res = handleMapAttack(fObj.labelX, fObj.labelY, attackRatio);
+                  handleActionResult(res);
+                  syncSnapshot();
+                }
+              }}
+              onAirStrike={() => {
+                const fObj = engine.factionsById[contextFaction.id];
+                if (fObj) {
+                  const res = handleMapAirStrike(fObj.capitalX, fObj.capitalY);
+                  handleActionResult(res);
+                  syncSnapshot();
+                }
+              }}
+              onProposeAlliance={() => handleProposeAlliance(contextFaction.id)}
+              onSendAid={() => handleSendAid(contextFaction.id)}
+              onBreakAlliance={() => handleBreakAlliance(contextFaction.id)}
+              onClose={() => setContextTarget(null)}
+            />
+          )}
 
           {snapshot.playerTech && (
             <TechModal

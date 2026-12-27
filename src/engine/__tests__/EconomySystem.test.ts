@@ -70,11 +70,16 @@ describe('Production sliders invariant (always sums to 100%)', () => {
 });
 
 describe('Industrial efficiency & progressive factory costs', () => {
-  it('computes progressive factory costs using baseCost * (1 + 0.12 * count)', () => {
-    expect(computeFactoryCost(BuildingType.CIV_FACTORY, 0)).toBe(100);
-    expect(computeFactoryCost(BuildingType.CIV_FACTORY, 5)).toBe(Math.round(100 * 1.6));
-    expect(computeFactoryCost(BuildingType.MIL_FACTORY, 0)).toBe(120);
-    expect(computeFactoryCost(BuildingType.MIL_FACTORY, 3)).toBe(Math.round(120 * 1.36));
+  it('computes progressive building costs using v2.0 baseCost * (1 + scaling * count)', () => {
+    expect(computeFactoryCost(BuildingType.CIV_FACTORY, 0)).toBe(ECONOMY.CIV_FACTORY.baseCost);
+    expect(computeFactoryCost(BuildingType.CIV_FACTORY, 5)).toBe(
+      Math.round(ECONOMY.CIV_FACTORY.baseCost * (1 + ECONOMY.CIV_FACTORY.costScaling * 5))
+    );
+    expect(computeFactoryCost(BuildingType.MIL_FACTORY, 0)).toBe(ECONOMY.MIL_FACTORY.baseCost);
+    expect(computeFactoryCost(BuildingType.MIL_FACTORY, 3)).toBe(
+      Math.round(ECONOMY.MIL_FACTORY.baseCost * (1 + ECONOMY.MIL_FACTORY.costScaling * 3))
+    );
+    expect(computeFactoryCost(BuildingType.CITY, 0)).toBe(ECONOMY.CITY.baseCost);
   });
 
   it('drops efficiency to weighted average on sudden slider jump (10% -> 60%) and recovers slowly', () => {
@@ -125,7 +130,7 @@ describe('EconomySystem placement, stockpiles, and capture', () => {
     const resCiv = engine.placePlayerBuilding(BuildingType.CIV_FACTORY, 100, 100);
     expect(resCiv.ok).toBe(true);
     expect(player.civCount).toBe(1);
-    expect(player.gold).toBe(500 - 100);
+    expect(player.gold).toBe(500 - ECONOMY.CIV_FACTORY.baseCost);
 
     // Cannot place too close to existing building
     expect(engine.placePlayerBuilding(BuildingType.MIL_FACTORY, 102, 100).reason).toBe(
@@ -142,6 +147,31 @@ describe('EconomySystem placement, stockpiles, and capture', () => {
     expect(player.milCount).toBe(1);
     expect(player.milCapacity).toBe(ECONOMY.BASE_MIL_CAPACITY + ECONOMY.MIL_FACTORY.capacityBonus);
     expect(player.stockCap).toBe(ECONOMY.BASE_STOCK_CAP + ECONOMY.MIL_FACTORY.stockCapBonus);
+
+    // Valid City placement raises maxTroops by +2500
+    player.gold = 9999;
+    const beforeCap = player.maxTroops;
+    expect(
+      engine.placePlayerBuilding(
+        BuildingType.CITY,
+        100 - ECONOMY.MIN_BUILDING_SPACING,
+        100
+      ).ok
+    ).toBe(true);
+    expect(player.cityCount).toBe(1);
+    engine.stepTick();
+    expect(player.maxTroops).toBeGreaterThanOrEqual(beforeCap + ECONOMY.CITY.maxTroopsBonus - 50);
+
+    // Discrete unit queue: queue a Tank and verify it completes into inventory + charges upkeep
+    const goldBeforeQueue = player.gold;
+    expect(engine.queuePlayerUnit('tank').ok).toBe(true);
+    expect(player.productionQueue.length).toBe(1);
+    expect(player.gold).toBeLessThan(goldBeforeQueue);
+    for (let t = 0; t < 60; t++) {
+      engine.economy.tick([player], 0.1, t);
+    }
+    expect(player.units.tank).toBe(1);
+    expect(player.upkeepPerSec).toBeGreaterThan(0);
 
     // Stockpile fills and clamps to stockCap
     for (let t = 0; t < 2000; t++) {

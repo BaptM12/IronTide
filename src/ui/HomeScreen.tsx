@@ -51,13 +51,13 @@ function MapPreviewCard({
     <button
       type="button"
       onClick={onSelect}
-      className={`group flex flex-col overflow-hidden rounded-xl border text-left transition cursor-pointer ${
+      className={`group flex flex-col overflow-hidden rounded-2xl border-2 text-left transition cursor-pointer ${
         selected
-          ? 'border-[#e7b94f] bg-slate-800/95 ring-1 ring-[#e7b94f]/60 shadow-[0_0_18px_rgba(231,185,79,0.22)]'
-          : 'border-slate-700/80 bg-slate-900/70 hover:border-slate-500 hover:bg-slate-800/80'
+          ? 'border-slate-950 bg-amber-200 shadow-[0_4px_0_#0f172a] -translate-y-0.5'
+          : 'border-slate-900 bg-white hover:bg-amber-50 shadow-[0_2px_0_#0f172a]'
       }`}
     >
-      <div className="relative h-20 w-full overflow-hidden bg-[#061222]">
+      <div className="relative h-20 w-full overflow-hidden border-b-2 border-slate-900 bg-[#1b629c]">
         <canvas
           ref={ref}
           width={150}
@@ -65,20 +65,16 @@ function MapPreviewCard({
           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
         />
         <span
-          className={`absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
-            selected
-              ? 'bg-[#e7b94f] text-slate-950'
-              : 'bg-slate-950/80 text-slate-300'
+          className={`absolute right-1.5 top-1.5 rounded-md border border-slate-900 px-1.5 py-0.5 text-[9px] font-black uppercase ${
+            selected ? 'bg-amber-400 text-slate-950' : 'bg-white text-slate-900'
           }`}
         >
           {badge}
         </span>
       </div>
       <div className="p-2">
-        <div className="font-display text-xs font-bold tracking-wide text-slate-100">
-          {label}
-        </div>
-        <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-slate-400">
+        <div className="font-display text-xs font-extrabold text-slate-950">{label}</div>
+        <div className="mt-0.5 line-clamp-2 text-[10px] font-medium leading-snug text-slate-700">
           {subtitle}
         </div>
       </div>
@@ -103,37 +99,39 @@ export function HomeScreen({
   onOpenLobbies,
 }: HomeScreenProps) {
   return (
-    <div className="it-radar-grid fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[radial-gradient(ellipse_at_top,rgba(10,24,48,0.88),rgba(5,12,23,0.94))] backdrop-blur-[2px]">
+    <div className="it-radar-grid fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[radial-gradient(ellipse_at_top,rgba(56,189,248,0.45),rgba(27,98,156,0.72))] backdrop-blur-[2px]">
       {/* Top strip */}
       <header className="flex items-center justify-between px-5 py-3.5">
-        <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
-          <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-          <span>V1.0 · ÉDITION COMPLÈTE</span>
+        <div className="it-toon-btn flex items-center gap-2 rounded-full bg-white px-3 py-1 text-[11px] font-extrabold text-slate-900">
+          <span className="inline-block h-2.5 w-2.5 rounded-full border border-slate-900 bg-emerald-400" />
+          <span>V2.0 · ÉDITION CARTOON</span>
         </div>
         <AudioControls settings={audioSettings} onChange={onAudioChange} />
       </header>
 
       {/* Main center card */}
-      <div className="mx-auto my-auto flex w-full max-w-5xl flex-col items-center gap-6 px-4 pb-8 pt-2">
-        <IronTideLogo size="lg" />
+      <div className="mx-auto my-auto flex w-full max-w-5xl flex-col items-center gap-5 px-4 pb-8 pt-2">
+        <div className="rounded-3xl border-[3px] border-slate-950 bg-slate-900 px-7 py-3 shadow-[0_6px_0_#0f172a]">
+          <IronTideLogo size="lg" />
+        </div>
 
-        <div className="it-panel w-full rounded-2xl p-5 md:p-6 space-y-5">
-          {/* Top config row: Nation + Color + IA + Seed */}
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-12 items-end border-b border-slate-700/70 pb-4">
-            <label className="md:col-span-3 flex flex-col gap-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+        <div className="it-toon-card w-full rounded-3xl p-5 md:p-6 space-y-5">
+          {/* Top config row */}
+          <div className="grid grid-cols-1 gap-4 border-b-2 border-slate-200 pb-4 md:grid-cols-12 items-end">
+            <label className="md:col-span-3 flex flex-col gap-1 text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
               <span>Nom de la nation</span>
               <input
                 type="text"
                 maxLength={18}
                 value={playerName}
                 onChange={(e) => onChangePlayerName(e.target.value)}
-                className="rounded-lg border border-slate-600/80 bg-slate-900/90 px-3 py-2 text-sm font-semibold normal-case tracking-normal text-slate-100 outline-none focus:border-[#e7b94f]"
+                className="rounded-xl border-2 border-slate-900 bg-white px-3 py-2 text-sm font-extrabold normal-case tracking-normal text-slate-950 outline-none focus:bg-amber-50"
               />
             </label>
 
             <div className="md:col-span-4 flex flex-col gap-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Couleur impériale
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+                Couleur
               </span>
               <div className="flex flex-wrap items-center gap-1.5 py-1">
                 {NATION_COLORS.slice(0, 10).map((c, idx) => (
@@ -142,10 +140,10 @@ export function HomeScreen({
                     type="button"
                     title={c.name}
                     onClick={() => onChangeColor(idx)}
-                    className={`h-6 w-6 rounded-full transition-transform cursor-pointer ${
+                    className={`h-6 w-6 rounded-full border-2 border-slate-950 transition-transform cursor-pointer ${
                       idx === playerColorIndex
-                        ? 'scale-110 ring-2 ring-[#e7b94f] ring-offset-2 ring-offset-slate-900'
-                        : 'opacity-75 hover:opacity-100'
+                        ? 'scale-120 ring-2 ring-amber-400'
+                        : 'opacity-85 hover:opacity-100 hover:scale-105'
                     }`}
                     style={{ backgroundColor: c.hex }}
                   />
@@ -153,10 +151,10 @@ export function HomeScreen({
               </div>
             </div>
 
-            <label className="md:col-span-2 flex flex-col gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <label className="md:col-span-2 flex flex-col gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
               <div className="flex justify-between">
                 <span>IA</span>
-                <span className="font-mono text-slate-100">{botCount}</span>
+                <span className="font-mono text-slate-950">{botCount}</span>
               </div>
               <input
                 type="range"
@@ -169,7 +167,7 @@ export function HomeScreen({
             </label>
 
             <div className="md:col-span-3 flex flex-col gap-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
                 Graine (Seed)
               </span>
               <div className="flex gap-1.5">
@@ -179,13 +177,13 @@ export function HomeScreen({
                   max={999999}
                   value={seed}
                   onChange={(e) => onChangeSeed(Math.max(1, Number(e.target.value) || 1))}
-                  className="w-full rounded-lg border border-slate-600/80 bg-slate-900/90 px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-[#e7b94f]"
+                  className="w-full rounded-xl border-2 border-slate-900 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-950 outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => onChangeSeed(Math.floor(Math.random() * 999999) + 1)}
-                  className="rounded-lg border border-slate-600/80 bg-slate-800 px-2.5 text-xs font-semibold text-slate-200 hover:border-[#e7b94f] cursor-pointer"
-                  title="Nouvelle graine aléatoire"
+                  className="it-toon-btn rounded-xl bg-amber-300 px-3 text-xs font-black text-slate-950 cursor-pointer"
+                  title="Nouvelle graine"
                 >
                   ↺
                 </button>
@@ -196,10 +194,12 @@ export function HomeScreen({
           {/* Map selector */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="font-display text-xs font-bold uppercase tracking-[0.2em] text-slate-300">
-                Théâtre d’opérations
+              <span className="font-display text-xs font-extrabold uppercase tracking-[0.18em] text-slate-900">
+                Choisir une carte
               </span>
-              <span className="text-[11px] text-slate-400">600 × 400 · Génération procédurale</span>
+              <span className="text-[11px] font-bold text-slate-600">
+                600 × 400 · Style Cartoon Cel-Shaded
+              </span>
             </div>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
               {MAP_PRESETS.map((m) => (
@@ -218,26 +218,32 @@ export function HomeScreen({
           </div>
 
           {/* Primary CTAs */}
-          <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
-              <span>• Triangle Terrestre / Aviation / AA</span>
-              <span>• Usines physiques & stocks</span>
-              <span>• Débarquements navals</span>
+          <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap gap-2 text-[11px] font-bold text-slate-700">
+              <span className="rounded-full bg-amber-100 border border-slate-900/20 px-2.5 py-0.5">
+                🏙 Villes & Capacité
+              </span>
+              <span className="rounded-full bg-rose-100 border border-slate-900/20 px-2.5 py-0.5">
+                🪖 Chars, Artillerie, Avions & AA
+              </span>
+              <span className="rounded-full bg-emerald-100 border border-slate-900/20 px-2.5 py-0.5">
+                🤝 Alliances & Commerce
+              </span>
             </div>
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={onOpenLobbies}
-                className="rounded-xl border border-sky-500/50 bg-sky-500/15 px-5 py-3 font-display text-sm font-bold uppercase tracking-wider text-sky-200 transition hover:bg-sky-500/25 cursor-pointer"
+                className="it-toon-btn rounded-2xl bg-sky-400 px-5 py-3 font-display text-sm font-extrabold uppercase tracking-wider text-slate-950 cursor-pointer"
               >
                 Salons en ligne
               </button>
               <button
                 type="button"
                 onClick={onPlaySolo}
-                className="it-brass-btn rounded-xl px-8 py-3 font-display text-sm font-bold uppercase tracking-wider transition cursor-pointer"
+                className="it-toon-btn-gold rounded-2xl px-8 py-3 font-display text-sm font-extrabold uppercase tracking-wider cursor-pointer"
               >
-                Déployer (Solo)
+                Jouer (Solo)
               </button>
             </div>
           </div>

@@ -1,5 +1,7 @@
 import {
+  AIR_STRIKE,
   COMBAT,
+  DIPLOMACY,
   ECONOMY,
   NAVAL,
   TACTICAL_COMBAT,
@@ -19,10 +21,12 @@ import type {
   ActionResult,
   ActiveAttack,
   AirSortieVisual,
+  AirStrikeMission,
   EngineSoundEvent,
   Faction,
   FrontSpark,
   NavalTransport,
+  StrikeExplosion,
 } from './types';
 
 export interface TacticalCombatModifiers {
@@ -219,23 +223,106 @@ export class CombatSystem {
   readonly activeAttacks: ActiveAttack[] = [];
   readonly navalTransports: NavalTransport[] = [];
   readonly airSorties: AirSortieVisual[] = [];
+  readonly airStrikes: AirStrikeMission[] = [];
+  readonly strikeExplosions: StrikeExplosion[] = [];
   readonly aaFlakBursts: AAFlakBurst[] = [];
   readonly frontSparks: FrontSpark[] = [];
 
   private readonly pathfinder = new NavalPathfinder();
   private nextAttackId = 1;
   private nextNavalId = 1;
-  private nextSortieId = 1;
+  private nextStrikeId = 1;
 
   reset(): void {
     this.activeAttacks.length = 0;
     this.navalTransports.length = 0;
     this.airSorties.length = 0;
+    this.airStrikes.length = 0;
+    this.strikeExplosions.length = 0;
     this.aaFlakBursts.length = 0;
     this.frontSparks.length = 0;
     this.nextAttackId = 1;
     this.nextNavalId = 1;
-    this.nextSortieId = 1;
+    this.nextStrikeId = 1;
+  }
+
+  cancelOperationsBetween(aId: number, bId: number): void {
+    for (let i = this.activeAttacks.length - 1; i >= 0; i--) {
+      const a = this.activeAttacks[i];
+      if (
+        (a.attackerId === aId && a.targetId === bId) ||
+        (a.attackerId === bId && a.targetId === aId)
+      ) {
+        this.activeAttacks.splice(i, 1);
+      }
+    }
+    for (let i = this.navalTransports.length - 1; i >= 0; i--) {
+      const n = this.navalTransports[i];
+      if (
+        (n.attackerId === aId && n.targetId === bId) ||
+        (n.attackerId === bId && n.targetId === aId)
+      ) {
+        this.navalTransports.splice(i, 1);
+      }
+    }
+  }
+
+  launchAirStrike(
+    grid: MapGrid,
+    factionsById: readonly (Faction | undefined)[],
+    attacker: Faction,
+    targetX: number,
+    targetY: number,
+    tickNumber: number
+  ): ActionResult {
+    if (!attacker.alive) return { ok: false, reason: 'FACTION_DEAD' };
+    if (attacker.units.aircraft <= 0) return { ok: false, reason: 'NO_AIRCRAFT' };
+    const cooldownTicks = AIR_STRIKE.COOLDOWN_SEC * TICK_RATE;
+    if (tickNumber - attacker.lastAirStrikeTick < cooldownTicks) {
+      return { ok: false, reason: 'AIR_COOLDOWN' };
+    }
+
+    const tx = Math.floor(targetX);
+    const ty = Math.floor(targetY);
+    if (!grid.inBounds(tx, ty)) return { ok: false, reason: 'WATER_TILE' };
+    const idx = grid.index(tx, ty);
+    if (grid.terrain[idx] === TerrainType.WATER) return { ok: false, reason: 'WATER_TILE' };
+
+    const targetId = grid.owner[idx];
+    if (targetId === attacker.id) return { ok: false, reason: 'SELF_TILE' };
+    if (targetId === 0) return { ok: false, reason: 'NOT_OWNED' };
+
+    const target = factionsById[targetId];
+    if (!target || !target.alive) return { ok: false, reason: 'FACTION_DEAD' };
+    if (attacker.allies.includes(targetId)) return { ok: false, reason: 'ALLY_BLOCKED' };
+
+    const fromX = attacker.capitalX;
+    const fromY = attacker.capitalY;
+    const angle = Math.atan2(ty - fromY, tx - fromX);
+    const damageMultiplier = attacker.completedTechs.includes('mil_air_2')
+      ? AIR_STRIKE.ADVANCED_DAMAGE_MULT
+      : 1.0;
+
+    attacker.lastAirStrikeTick = tickNumber;
+    this.airStrikes.push({
+      id: this.nextStrikeId++,
+      attackerId: attacker.id,
+      targetId,
+      colorHex: attacker.color.hex,
+      fromX,
+      fromY,
+      targetX: tx,
+      targetY: ty,
+      x: fromX,
+      y: fromY,
+      angle,
+      phase: 'outbound',
+      intercepted: false,
+      shotDown: false,
+      damageMultiplier,
+      createdTick: tickNumber,
+    });
+    return { ok: true };
   }
 
   seedFrontier(
@@ -372,6 +459,9 @@ export class CombatSystem {
     const targetFaction = targetId !== 0 ? factionsById[targetId] : undefined;
     if (targetId !== 0 && (!targetFaction || !targetFaction.alive)) {
       return { ok: false, reason: 'FACTION_DEAD' };
+    }
+    if (targetId !== 0 && attacker.allies.includes(targetId)) {
+      return { ok: false, reason: 'ALLY_BLOCKED' };
     }
 
     const existing = this.activeAttacks.find(
@@ -514,12 +604,21 @@ export class CombatSystem {
     economy?: EconomySystem
   ): void {
     this.tickNavalTransports(grid, factionsById, tickNumber);
+    this.tickAirStrikes(grid, factionsById, economy, tickNumber, rng, onSoundEvent, localPlayerId);
     this.tickLandAttacks(grid, factionsById, tickNumber, rng, onSoundEvent, localPlayerId, economy);
 
     // Expire visual combat effects
     for (let i = this.airSorties.length - 1; i >= 0; i--) {
       if (tickNumber - this.airSorties[i].createdTick > this.airSorties[i].durationTicks) {
         this.airSorties.splice(i, 1);
+      }
+    }
+    for (let i = this.strikeExplosions.length - 1; i >= 0; i--) {
+      if (
+        tickNumber - this.strikeExplosions[i].createdTick >
+        this.strikeExplosions[i].durationTicks
+      ) {
+        this.strikeExplosions.splice(i, 1);
       }
     }
     for (let i = this.aaFlakBursts.length - 1; i >= 0; i--) {
@@ -558,6 +657,154 @@ export class CombatSystem {
       if (this.navalTransports[i].attackerId === factionId) {
         this.navalTransports.splice(i, 1);
       }
+    }
+    for (let i = this.airStrikes.length - 1; i >= 0; i--) {
+      if (this.airStrikes[i].attackerId === factionId) {
+        this.airStrikes.splice(i, 1);
+      }
+    }
+  }
+
+  private tickAirStrikes(
+    grid: MapGrid,
+    factionsById: readonly (Faction | undefined)[],
+    economy: EconomySystem | undefined,
+    tickNumber: number,
+    rng: Mulberry32,
+    onSoundEvent?: (ev: EngineSoundEvent) => void,
+    localPlayerId = 1
+  ): void {
+    const step = AIR_STRIKE.SPEED_CELLS_PER_SEC / TICK_RATE;
+
+    for (let i = this.airStrikes.length - 1; i >= 0; i--) {
+      const m = this.airStrikes[i];
+      const attacker = factionsById[m.attackerId];
+      if (!attacker || !attacker.alive) {
+        this.airStrikes.splice(i, 1);
+        continue;
+      }
+
+      const destX = m.phase === 'outbound' ? m.targetX : attacker.capitalX;
+      const destY = m.phase === 'outbound' ? m.targetY : attacker.capitalY;
+      const dx = destX - m.x;
+      const dy = destY - m.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > step) {
+        m.x += (dx / dist) * step;
+        m.y += (dy / dist) * step;
+        m.angle = Math.atan2(dy, dx);
+        continue;
+      }
+
+      m.x = destX;
+      m.y = destY;
+
+      if (m.phase === 'returning') {
+        this.airStrikes.splice(i, 1);
+        continue;
+      }
+
+      // Arrived over target: resolve single crisp air strike + AA interception
+      const target = factionsById[m.targetId];
+      const involvesPlayer = m.attackerId === localPlayerId || m.targetId === localPlayerId;
+
+      if (target && target.alive) {
+        const hasBattery = Boolean(
+          economy && economy.hasFriendlyAABatteryNear(m.targetX, m.targetY, target.id)
+        );
+        const hasMobileAA = target.units.aa > 0;
+        let reduction = 0;
+        let shootdownChance = 0;
+
+        if (hasBattery) {
+          reduction = ECONOMY.AA_BATTERY.airDamageReduction;
+          shootdownChance = ECONOMY.AA_BATTERY.shootdownChance;
+        }
+        if (hasMobileAA) {
+          reduction = Math.max(reduction, AIR_STRIKE.MOBILE_AA_REDUCTION);
+          if (hasBattery) reduction += 0.1;
+          shootdownChance += AIR_STRIKE.MOBILE_AA_SHOOTDOWN_BONUS;
+        }
+        reduction = Math.min(AIR_STRIKE.MAX_REDUCTION, reduction);
+        shootdownChance = Math.min(0.85, shootdownChance);
+
+        m.intercepted = hasBattery || hasMobileAA;
+        target.lastHitByAirTick = tickNumber;
+        target.lastAttackedTick = tickNumber;
+
+        // Bomb explosion
+        this.strikeExplosions.push({
+          x: m.targetX,
+          y: m.targetY,
+          createdTick: tickNumber,
+          durationTicks: AIR_STRIKE.EXPLOSION_TTL_TICKS,
+          kind: 'bomb',
+        });
+
+        // AA flak bursts (clean, localized around target)
+        if (m.intercepted) {
+          for (let b = 0; b < 3; b++) {
+            this.aaFlakBursts.push({
+              x: m.targetX + rng.range(-10, 10),
+              y: m.targetY + rng.range(-10, 10),
+              createdTick: tickNumber,
+              durationTicks: TACTICAL_COMBAT.AA_FLAK_TTL_TICKS,
+              seed: rng.next(),
+            });
+          }
+          if (involvesPlayer && onSoundEvent) onSoundEvent('aa_flak');
+        } else if (involvesPlayer && onSoundEvent) {
+          onSoundEvent('air_sortie');
+        }
+
+        // Direct troop damage
+        const rawDamage =
+          Math.max(
+            AIR_STRIKE.BASE_TROOP_DAMAGE_MIN,
+            target.troops * AIR_STRIKE.BASE_TROOP_DAMAGE_RATIO
+          ) * m.damageMultiplier;
+        const dmg = Math.min(target.troops, rawDamage * (1 - reduction));
+        target.troops = Math.max(0, target.troops - dmg);
+        target.totalTroopsLost += dmg;
+        attacker.totalEnemyKilled += dmg;
+
+        // Optional factory destruction with mil_air_3
+        if (
+          economy &&
+          attacker.tacticalBombing &&
+          reduction < 0.72 &&
+          rng.next() < AIR_STRIKE.FACTORY_DESTROY_CHANCE
+        ) {
+          const hit = economy.damageNearestEnemyFactory(
+            grid,
+            m.targetX,
+            m.targetY,
+            target.id,
+            factionsById,
+            tickNumber
+          );
+          if (hit && involvesPlayer && onSoundEvent) onSoundEvent('factory_destroyed');
+        }
+
+        // Possible aircraft shootdown by AA
+        if (m.intercepted && rng.next() < shootdownChance) {
+          m.shotDown = true;
+          attacker.units.aircraft = Math.max(0, attacker.units.aircraft - 1);
+          this.strikeExplosions.push({
+            x: m.targetX,
+            y: m.targetY,
+            createdTick: tickNumber,
+            durationTicks: AIR_STRIKE.EXPLOSION_TTL_TICKS + 4,
+            kind: 'shootdown',
+          });
+          this.airStrikes.splice(i, 1);
+          continue;
+        }
+      }
+
+      m.phase = 'returning';
+      m.angle = Math.atan2(attacker.capitalY - m.y, attacker.capitalX - m.x);
     }
   }
 
@@ -712,9 +959,6 @@ export class CombatSystem {
     const owner = grid.owner;
     const terrain = grid.terrain;
 
-    let emittedAirSound = false;
-    let emittedFlakSound = false;
-
     for (let i = this.activeAttacks.length - 1; i >= 0; i--) {
       const attack = this.activeAttacks[i];
       const attacker = factionsById[attack.attackerId];
@@ -742,89 +986,32 @@ export class CombatSystem {
         this.seedFrontier(grid, attacker, targetId, defender, attack.heap);
       }
 
-      // Phase 3: Compute tactical equipment multipliers & consume stocks on faction-vs-faction combat
+      // v2.0: Clean discrete unit bonuses (Tanks boost offense, Artillery boosts defense & busts Forts).
+      // Zero automatic per-tick air sortie spam!
       let attackMult = 1.0;
       let defenseMult = 1.0;
+      let attackerHasArtillery = false;
       if (!isNeutral && defender && attack.heap.size > 0) {
-        const frontSize = Math.max(2, Math.min(40, Math.round(attack.heap.size * 0.25)));
-        const troopsEngaged = Math.min(attack.remainingTroops, maxWork);
-        const mods = resolveCombatTickModifiers(attacker, defender, troopsEngaged, frontSize);
+        const tankBonus =
+          attacker.units.tank > 0
+            ? Math.min(1.65, 1.45 + (attacker.units.tank - 1) * 0.05)
+            : 1.0;
+        const artDefBonus =
+          defender.units.artillery > 0
+            ? Math.min(1.5, 1.35 + (defender.units.artillery - 1) * 0.04)
+            : 1.0;
+        const traitorPenalty =
+          tickNumber < defender.traitorUntilTick ? DIPLOMACY.BETRAYAL_DEFENSE_PENALTY : 1.0;
 
-        attacker.stocks.ground = Math.max(0, attacker.stocks.ground - mods.groundConsumedA);
-        attacker.stocks.air = Math.max(0, attacker.stocks.air - mods.airConsumedA);
-        attacker.stocks.aa = Math.max(0, attacker.stocks.aa - mods.aaConsumedA);
-        attacker.combatConsumed.ground += mods.groundConsumedA;
-        attacker.combatConsumed.air += mods.airConsumedA;
-        attacker.combatConsumed.aa += mods.aaConsumedA;
-
-        defender.stocks.ground = Math.max(0, defender.stocks.ground - mods.groundConsumedD);
-        defender.stocks.air = Math.max(0, defender.stocks.air - mods.airConsumedD);
-        defender.stocks.aa = Math.max(0, defender.stocks.aa - mods.aaConsumedD);
-        defender.combatConsumed.ground += mods.groundConsumedD;
-        defender.combatConsumed.air += mods.airConsumedD;
-        defender.combatConsumed.aa += mods.aaConsumedD;
-
-        attackMult = mods.attackPowerMult;
-        defenseMult = mods.defensePowerMult;
-
-        const involvesPlayer = attacker.id === localPlayerId || defender.id === localPlayerId;
-
-        // Track air strikes for reactive AI anti-air switching
-        if (mods.airCoverageA > 0.1) defender.lastHitByAirTick = tickNumber;
-        if (mods.airCoverageD > 0.1) attacker.lastHitByAirTick = tickNumber;
-
-        // Tactical bombing tech (mil_air_3): light damage to enemy factories near front
-        if (
-          economy &&
-          attacker.tacticalBombing &&
-          mods.airCoverageA > 0.3 &&
-          tickNumber % 15 === 0 &&
-          rng.next() < TACTICAL_COMBAT.BOMBING_CHANCE
-        ) {
-          const hit = economy.damageNearestEnemyFactory(
-            grid,
-            attack.lastFrontX,
-            attack.lastFrontY,
-            defender.id,
-            factionsById,
-            tickNumber
-          );
-          if (hit && involvesPlayer && onSoundEvent) onSoundEvent('factory_destroyed');
-        }
-
-        // Visual air sortie planes flying over the contested front
-        if (mods.airCoverageA > 0.05 && tickNumber % 3 === 0 && this.airSorties.length < 36) {
-          this.spawnAirSortie(attacker, defender, attack.lastFrontX, attack.lastFrontY, tickNumber, rng);
-          if (involvesPlayer && !emittedAirSound && onSoundEvent) {
-            emittedAirSound = true;
-            onSoundEvent('air_sortie');
-          }
-        }
-        if (mods.airCoverageD > 0.05 && tickNumber % 4 === 0 && this.airSorties.length < 36) {
-          this.spawnAirSortie(defender, attacker, attack.lastFrontX, attack.lastFrontY, tickNumber, rng);
-        }
-
-        // Visual AA flak bursts interrupting aircraft over the frontline
-        if (
-          (mods.aaCoverageD > 0.05 || mods.aaCoverageA > 0.05) &&
-          this.aaFlakBursts.length < 48
-        ) {
-          const burstCount = tickNumber % 2 === 0 ? 2 : 1;
-          for (let b = 0; b < burstCount; b++) {
-            this.aaFlakBursts.push({
-              x: attack.lastFrontX + rng.range(-10, 10),
-              y: attack.lastFrontY + rng.range(-10, 10),
-              createdTick: tickNumber,
-              durationTicks: TACTICAL_COMBAT.AA_FLAK_TTL_TICKS,
-              seed: rng.next(),
-            });
-          }
-          if (involvesPlayer && !emittedFlakSound && onSoundEvent) {
-            emittedFlakSound = true;
-            onSoundEvent('aa_flak');
-          }
-        }
+        attackMult = tankBonus;
+        defenseMult = artDefBonus * traitorPenalty;
+        attackerHasArtillery = attacker.units.artillery > 0;
       }
+
+      // Keep unused params referenced cleanly
+      void rng;
+      void onSoundEvent;
+      void localPlayerId;
 
       // Higher attackMult lowers attacker cost per tile and increases defender losses;
       // higher defenseMult does the opposite.
@@ -860,10 +1047,12 @@ export class CombatSystem {
         } else if (defender) {
           const cxTmp = cellIdx % w;
           const cyTmp = (cellIdx - cxTmp) / w;
-          const fortMult =
-            economy && economy.hasFriendlyFortNear(cxTmp, cyTmp, defender.id)
-              ? ECONOMY.FORT.defenseMult
-              : 1.0;
+          const hasFort = Boolean(economy && economy.hasFriendlyFortNear(cxTmp, cyTmp, defender.id));
+          const fortMult = hasFort
+            ? attackerHasArtillery
+              ? 1.18
+              : ECONOMY.FORT.defenseMult
+            : 1.0;
           const encircledMult =
             grid.encircled[cellIdx] === 1 ? COMBAT.ENCIRCLED_DEFENSE_MULT : 1.0;
           const defDensity = Math.min(
@@ -954,38 +1143,6 @@ export class CombatSystem {
         }
       }
     }
-  }
-
-  private spawnAirSortie(
-    ownerFaction: Faction,
-    enemyFaction: Faction,
-    frontX: number,
-    frontY: number,
-    tickNumber: number,
-    rng: Mulberry32
-  ): void {
-    const dx = enemyFaction.labelX - ownerFaction.labelX;
-    const dy = enemyFaction.labelY - ownerFaction.labelY;
-    const len = Math.max(1, Math.hypot(dx, dy));
-    const ux = dx / len;
-    const uy = dy / len;
-    const px = -uy;
-    const py = ux;
-
-    const lateral = rng.range(-12, 12);
-    const span = rng.range(18, 28);
-
-    this.airSorties.push({
-      id: this.nextSortieId++,
-      attackerId: ownerFaction.id,
-      colorHex: ownerFaction.color.hex,
-      fromX: frontX - ux * span + px * lateral,
-      fromY: frontY - uy * span + py * lateral,
-      toX: frontX + ux * span + px * lateral,
-      toY: frontY + uy * span + py * lateral,
-      createdTick: tickNumber,
-      durationTicks: TACTICAL_COMBAT.AIR_SORTIE_TTL_TICKS,
-    });
   }
 
   private pushNeighbors(

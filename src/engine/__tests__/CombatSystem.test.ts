@@ -84,7 +84,7 @@ describe('Phase 3 tactical combat triangle (SPEC.md §10 #2)', () => {
     expect(offMods.airConsumedA).toBe(0);
   });
 
-  it('drives netFlowPerSec negative during active enemy combat when attrition exceeds production', () => {
+  it('handles targeted Air Strikes with AA Battery interception and zero ambient plane spam', () => {
     const engine = new GameEngine({ seed: 88, botCount: 1 });
     const g = engine.grid;
     g.terrain.fill(TerrainType.PLAINS);
@@ -104,18 +104,29 @@ describe('Phase 3 tactical combat triangle (SPEC.md §10 #2)', () => {
 
     player.minX = 90; player.maxX = 105; player.minY = 90; player.maxY = 110;
     bot.minX = 106; bot.maxX = 125; bot.minY = 90; bot.maxY = 110;
+    player.capitalX = 98; player.capitalY = 100;
+    bot.capitalX = 116; bot.capitalY = 100;
     player.troops = 3000;
-    bot.troops = 3000;
+    bot.troops = 2000;
     bot.nextDecisionTick = 99999;
-    player.stocks = { ground: 120, air: 120, aa: 120 };
-    bot.stocks = { ground: 120, air: 120, aa: 120 };
 
+    // Regular land attack spawns ZERO air sorties (fixed chaotic plane spam!)
     expect(engine.handleMapClick(106, 100, 0.5).ok).toBe(true);
-    engine.stepTick();
+    for (let t = 0; t < 10; t++) engine.stepTick();
+    expect(engine.combat.airSorties.length).toBe(0);
+    expect(engine.combat.airStrikes.length).toBe(0);
 
-    // Base production is tiny (Cap. Mil = 4 => ~2/s total) while combat drains heavily
-    expect(player.netFlowPerSec.ground).toBeLessThan(0);
-    expect(player.netFlowPerSec.air).toBeLessThan(0);
-    expect(bot.netFlowPerSec.aa).toBeLessThan(0);
+    // Without aircraft, launchAirStrike fails cleanly
+    expect(engine.launchPlayerAirStrike(116, 100).reason).toBe('NO_AIRCRAFT');
+
+    // Grant 1 aircraft & launch a deliberate strike
+    player.units.aircraft = 1;
+    const beforeBotTroops = bot.troops;
+    expect(engine.launchPlayerAirStrike(116, 100).ok).toBe(true);
+    expect(engine.combat.airStrikes.length).toBe(1);
+
+    // Advance until strike arrives and detonates
+    for (let t = 0; t < 15; t++) engine.stepTick();
+    expect(bot.troops).toBeLessThan(beforeBotTroops);
   });
 });

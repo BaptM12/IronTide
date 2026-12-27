@@ -22,6 +22,7 @@ interface GameCanvasProps {
   engine: GameEngine;
   attackRatio: number;
   buildMode: BuildingTypeId | null;
+  airStrikeMode: boolean;
   resetSignal: number;
   showOverlays?: boolean;
   onSnapshot: () => void;
@@ -30,9 +31,12 @@ interface GameCanvasProps {
   onFps: (fps: number) => void;
   onAttackRatioShortcut: (ratio: number) => void;
   onBuildModeShortcut: (mode: BuildingTypeId | null) => void;
+  onAirStrikeModeShortcut: (active: boolean) => void;
   onOpenTechShortcut: (tab: TechCategory) => void;
   onMapAttack: (worldX: number, worldY: number, ratio: number) => ActionResult;
+  onMapAirStrike: (worldX: number, worldY: number) => ActionResult;
   onPlaceBuilding: (type: BuildingTypeId, worldX: number, worldY: number) => ActionResult;
+  onNationContextMenu: (factionId: number, clientX: number, clientY: number) => void;
   onSoundEvents: (events: EngineSoundEvent[], inCombat: boolean) => void;
 }
 
@@ -44,6 +48,7 @@ export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function
     engine,
     attackRatio,
     buildMode,
+    airStrikeMode,
     resetSignal,
     showOverlays = true,
     onSnapshot,
@@ -52,9 +57,12 @@ export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function
     onFps,
     onAttackRatioShortcut,
     onBuildModeShortcut,
+    onAirStrikeModeShortcut,
     onOpenTechShortcut,
     onMapAttack,
+    onMapAirStrike,
     onPlaceBuilding,
+    onNationContextMenu,
     onSoundEvents,
   },
   ref
@@ -82,6 +90,8 @@ export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function
   attackRatioRef.current = attackRatio;
   const buildModeRef = useRef(buildMode);
   buildModeRef.current = buildMode;
+  const airStrikeModeRef = useRef(airStrikeMode);
+  airStrikeModeRef.current = airStrikeMode;
   const showOverlaysRef = useRef(showOverlays);
   showOverlaysRef.current = showOverlays;
   const onSnapshotRef = useRef(onSnapshot);
@@ -96,12 +106,18 @@ export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function
   onShortcutRef.current = onAttackRatioShortcut;
   const onBuildShortcutRef = useRef(onBuildModeShortcut);
   onBuildShortcutRef.current = onBuildModeShortcut;
+  const onAirStrikeShortcutRef = useRef(onAirStrikeModeShortcut);
+  onAirStrikeShortcutRef.current = onAirStrikeModeShortcut;
   const onTechShortcutRef = useRef(onOpenTechShortcut);
   onTechShortcutRef.current = onOpenTechShortcut;
   const onMapAttackRef = useRef(onMapAttack);
   onMapAttackRef.current = onMapAttack;
+  const onMapAirStrikeRef = useRef(onMapAirStrike);
+  onMapAirStrikeRef.current = onMapAirStrike;
   const onPlaceBuildingRef = useRef(onPlaceBuilding);
   onPlaceBuildingRef.current = onPlaceBuilding;
+  const onNationContextMenuRef = useRef(onNationContextMenu);
+  onNationContextMenuRef.current = onNationContextMenu;
   const onSoundEventsRef = useRef(onSoundEvents);
   onSoundEventsRef.current = onSoundEvents;
 
@@ -143,32 +159,50 @@ export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function
       const k = e.key.toLowerCase();
       keysDown.add(k);
 
-      if (k === '1') onShortcutRef.current(0.2);
-      else if (k === '2') onShortcutRef.current(0.35);
-      else if (k === '3') onShortcutRef.current(0.5);
-      else if (k === '4') onShortcutRef.current(0.75);
-      else if (k === 'c') {
+      if (k === '1') onShortcutRef.current(0.25);
+      else if (k === '2') onShortcutRef.current(0.5);
+      else if (k === '3') onShortcutRef.current(0.75);
+      else if (k === '4') onShortcutRef.current(0.8);
+      else if (k === 'h') {
+        onAirStrikeShortcutRef.current(false);
+        onBuildShortcutRef.current(
+          buildModeRef.current === BuildingType.CITY ? null : BuildingType.CITY
+        );
+      } else if (k === 'c') {
+        onAirStrikeShortcutRef.current(false);
         onBuildShortcutRef.current(
           buildModeRef.current === BuildingType.CIV_FACTORY ? null : BuildingType.CIV_FACTORY
         );
       } else if (k === 'm') {
+        onAirStrikeShortcutRef.current(false);
         onBuildShortcutRef.current(
           buildModeRef.current === BuildingType.MIL_FACTORY ? null : BuildingType.MIL_FACTORY
         );
       } else if (k === 'f') {
+        onAirStrikeShortcutRef.current(false);
         onBuildShortcutRef.current(
           buildModeRef.current === BuildingType.FORT ? null : BuildingType.FORT
         );
+      } else if (k === 'g') {
+        onAirStrikeShortcutRef.current(false);
+        onBuildShortcutRef.current(
+          buildModeRef.current === BuildingType.AA_BATTERY ? null : BuildingType.AA_BATTERY
+        );
       } else if (k === 'v') {
+        onAirStrikeShortcutRef.current(false);
         onBuildShortcutRef.current(
           buildModeRef.current === BuildingType.RADAR ? null : BuildingType.RADAR
         );
+      } else if (k === 'e') {
+        onBuildShortcutRef.current(null);
+        onAirStrikeShortcutRef.current(!airStrikeModeRef.current);
       } else if (k === 't') {
         onTechShortcutRef.current('military');
       } else if (k === 'y') {
         onTechShortcutRef.current('civilian');
       } else if (k === 'escape') {
         onBuildShortcutRef.current(null);
+        onAirStrikeShortcutRef.current(false);
       } else if (k === 'r') {
         camera.fitToMap(MAP_WIDTH, MAP_HEIGHT);
       }
@@ -239,7 +273,11 @@ export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function
       }
 
       canvas.style.cursor =
-        engine.phase === 'SPAWN' || buildModeRef.current !== null ? 'crosshair' : 'pointer';
+        engine.phase === 'SPAWN' ||
+        buildModeRef.current !== null ||
+        airStrikeModeRef.current
+          ? 'crosshair'
+          : 'pointer';
       updateHover(sx, sy);
     };
 
@@ -250,16 +288,47 @@ export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function
         canvas.releasePointerCapture(e.pointerId);
       }
       canvas.style.cursor =
-        engine.phase === 'SPAWN' || buildModeRef.current !== null ? 'crosshair' : 'pointer';
+        engine.phase === 'SPAWN' ||
+        buildModeRef.current !== null ||
+        airStrikeModeRef.current
+          ? 'crosshair'
+          : 'pointer';
 
-      if (pointerButton === 2 && !dragged && buildModeRef.current !== null) {
-        onBuildShortcutRef.current(null);
+      if (pointerButton === 2 && !dragged) {
+        if (buildModeRef.current !== null) {
+          onBuildShortcutRef.current(null);
+          return;
+        }
+        if (airStrikeModeRef.current) {
+          onAirStrikeShortcutRef.current(false);
+          return;
+        }
+        if (engine.phase === 'PLAYING') {
+          const { sx, sy } = getLocalPos(e.clientX, e.clientY);
+          const world = camera.screenToWorld(sx, sy);
+          const wx = Math.floor(world.x);
+          const wy = Math.floor(world.y);
+          if (engine.grid.inBounds(wx, wy)) {
+            const ownerId = engine.grid.owner[engine.grid.index(wx, wy)];
+            if (ownerId !== 0 && ownerId !== engine.playerFactionId) {
+              onNationContextMenuRef.current(ownerId, e.clientX, e.clientY);
+            }
+          }
+        }
         return;
       }
 
       if (pointerButton === 0 && !dragged) {
         const { sx, sy } = getLocalPos(e.clientX, e.clientY);
         const world = camera.screenToWorld(sx, sy);
+
+        if (engine.phase === 'PLAYING' && airStrikeModeRef.current) {
+          const res = onMapAirStrikeRef.current(world.x, world.y);
+          onActionResultRef.current(res);
+          onSnapshotRef.current();
+          if (res.ok) onAirStrikeShortcutRef.current(false);
+          return;
+        }
 
         if (engine.phase === 'PLAYING' && buildModeRef.current !== null) {
           const res = onPlaceBuildingRef.current(buildModeRef.current, world.x, world.y);
@@ -347,7 +416,8 @@ export const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(function
         hoverCellRef.current,
         buildModeRef.current,
         now,
-        showOverlaysRef.current
+        showOverlaysRef.current,
+        airStrikeModeRef.current
       );
 
       if (showOverlaysRef.current) {

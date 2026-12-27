@@ -1,7 +1,9 @@
 import {
   AI,
+  AIR_STRIKE,
   BuildingType,
   COMBAT,
+  DIPLOMACY,
   ECONOMY,
   HISTORY,
   NATION_COLORS,
@@ -10,14 +12,22 @@ import {
   TICK_RATE,
   TROOPS,
   TerrainType,
+  UNIT_DEFS,
   VICTORY_LAND_SHARE,
   type BuildingTypeId,
   type MapPresetId,
   type TechId,
+  type UnitTypeId,
 } from '../config/balance';
 import { AIController } from './AIController';
 import { CombatSystem, computeLogisticGrowth } from './CombatSystem';
-import { EconomySystem, computeFactoryCost, getBuildingLabel } from './EconomySystem';
+import { DiplomacySystem } from './DiplomacySystem';
+import {
+  EconomySystem,
+  computeFactoryCost,
+  getBuildingLabel,
+  getTotalUnitCount,
+} from './EconomySystem';
 import { EncirclementSystem } from './EncirclementSystem';
 import { generateMap } from './MapGenerator';
 import type { MapGrid } from './MapGrid';
@@ -37,6 +47,7 @@ import type {
   MultiplayerCommand,
   MultiplayerPlayerConfig,
   NavalSummary,
+  PlayerDiplomacySnapshot,
   PlayerEconomySnapshot,
   PlayerStatsSnapshot,
   PlayerTechSnapshot,
@@ -47,12 +58,13 @@ import type {
 
 /**
  * Pure simulation engine (zero DOM dependencies).
- * Phase 4: Dual Tech Tree, Fortifications, Radars, Adaptive AI, Tactical Feed.
+ * v2.0: Discrete unit production, Cities, Air Strikes, AA Batteries, Alliances & Diplomacy.
  */
 export class GameEngine {
   grid!: MapGrid;
   readonly combat = new CombatSystem();
   readonly economy = new EconomySystem();
+  readonly diplomacy = new DiplomacySystem();
   readonly tech = new TechSystem();
   readonly encirclement = new EncirclementSystem();
   readonly ai = new AIController();
@@ -157,6 +169,7 @@ export class GameEngine {
     this.mapVersion++;
     this.combat.reset();
     this.economy.reset();
+    this.diplomacy.reset();
     this.factions = [];
     this.factionsById = [];
     this.humanFactionIds.clear();
@@ -224,6 +237,18 @@ export class GameEngine {
       milCount: 0,
       fortCount: 0,
       radarCount: 0,
+      cityCount: 0,
+      aaBatteryCount: 0,
+      upkeepPerSec: 0,
+      unitCap: ECONOMY.BASE_UNIT_CAP,
+      prodPerSecTotal: ECONOMY.BASE_PROD_PER_SEC,
+      units: { tank: 0, artillery: 0, aircraft: 0, aa: 0 },
+      productionQueue: [],
+      autoProduce: null,
+      allies: [],
+      traitorUntilTick: -1,
+      betrayedBy: [],
+      lastAirStrikeTick: -9999,
       milCapacity: ECONOMY.BASE_MIL_CAPACITY,
       stockCap: ECONOMY.BASE_STOCK_CAP,
       sliders: { ground: 100, air: 0, aa: 0 },
@@ -494,6 +519,92 @@ export class GameEngine {
         this.economy.toggleFactionStockUse(faction, cmd.line);
         return { ok: true };
       }
+      case 'QUEUE_UNIT': {
+        const res = this.economy.queueUnit(faction, cmd.unitType);
+        if (res.ok && isLocal) this.emitSound('build');
+        return res;
+      }
+      case 'CANCEL_QUEUE': {
+        const ok = this.economy.cancelQueueItem(faction, cmd.itemId);
+        return { ok };
+      }
+      case 'SET_AUTO_PRODUCE': {
+        return this.economy.setAutoProduce(faction, cmd.unitType);
+      }
+      case 'LAUNCH_AIR_STRIKE': {
+        const res = this.combat.launchAirStrike(
+          this.grid,
+          this.factionsById,
+          faction,
+          cmd.x,
+          cmd.y,
+          this.tickCount
+        );
+        if (res.ok && isLocal) {
+          this.emitSound('air_sortie');
+          this.pushFeed('Frappe aérienne lancée !', 'alert');
+        }
+        return res;
+      }
+      case 'PROPOSE_ALLIANCE': {
+        const target = this.factionsById[cmd.targetId];
+        if (!target) return { ok: false, reason: 'FACTION_DEAD' };
+        const res = this.diplomacy.proposeAlliance(
+          faction,
+          target,
+          this.humanFactionIds,
+          this.tickCount,
+          this.rng,
+          (a, b) => {
+            this.combat.cancelOperationsBetween(a.id, b.id);
+            if (a.id === this.playerFactionId || b.id === this.playerFactionId) {
+              const other = a.id === this.playerFactionId ? b.name : a.name;
+              this.pushFeed(`Alliance conclue avec ${other} (+15% Or)`, 'diplomacy');
+              this.emitSound('tech_done');
+            }
+          }
+        );
+        if (res.ok && isLocal && res.autoRejected) {
+          this.pushFeed(`${target.name} a refusé l’alliance`, 'diplomacy');
+        }
+        return res;
+      }
+      case 'RESPOND_ALLIANCE': {
+        const res = this.diplomacy.respondOffer(
+          cmd.offerId,
+          factionId,
+          cmd.accept,
+          this.factionsById,
+          (a, b) => {
+            this.combat.cancelOperationsBetween(a.id, b.id);
+            if (a.id === this.playerFactionId || b.id === this.playerFactionId) {
+              const other = a.id === this.playerFactionId ? b.name : a.name;
+              this.pushFeed(`Alliance conclue avec ${other} (+15% Or)`, 'diplomacy');
+              this.emitSound('tech_done');
+            }
+          }
+        );
+        return res;
+      }
+      case 'BREAK_ALLIANCE': {
+        const target = this.factionsById[cmd.targetId];
+        if (!target) return { ok: false, reason: 'FACTION_DEAD' };
+        const res = this.diplomacy.breakAlliance(faction, target, this.tickCount);
+        if (res.ok && isLocal) {
+          this.pushFeed(`Alliance rompue avec ${target.name} — Traître (18s)`, 'alert');
+        }
+        return res;
+      }
+      case 'SEND_AID': {
+        const target = this.factionsById[cmd.targetId];
+        if (!target) return { ok: false, reason: 'FACTION_DEAD' };
+        const res = this.diplomacy.sendAid(faction, target);
+        if (res.ok && isLocal && res.amount) {
+          this.pushFeed(`Renforts envoyés à ${target.name} (+${res.amount})`, 'diplomacy');
+          this.emitSound('attack');
+        }
+        return res;
+      }
       case 'START_TECH': {
         const res = this.tech.startTech(faction, cmd.techId);
         if (res.ok && isLocal) this.emitSound('build');
@@ -563,19 +674,63 @@ export class GameEngine {
     return this.applyCommand(this.playerFactionId, { type: 'CANCEL_NAVAL', navalId }).ok;
   }
 
+  queuePlayerUnit(unitType: UnitTypeId): ActionResult {
+    return this.applyCommand(this.playerFactionId, { type: 'QUEUE_UNIT', unitType });
+  }
+
+  cancelPlayerQueueItem(itemId: number): boolean {
+    return this.applyCommand(this.playerFactionId, { type: 'CANCEL_QUEUE', itemId }).ok;
+  }
+
+  setPlayerAutoProduce(unitType: UnitTypeId | null): ActionResult {
+    return this.applyCommand(this.playerFactionId, { type: 'SET_AUTO_PRODUCE', unitType });
+  }
+
+  launchPlayerAirStrike(worldX: number, worldY: number): ActionResult {
+    return this.applyCommand(this.playerFactionId, {
+      type: 'LAUNCH_AIR_STRIKE',
+      x: Math.floor(worldX),
+      y: Math.floor(worldY),
+    });
+  }
+
+  proposePlayerAlliance(targetId: number): ActionResult {
+    return this.applyCommand(this.playerFactionId, { type: 'PROPOSE_ALLIANCE', targetId });
+  }
+
+  respondPlayerAlliance(offerId: number, accept: boolean): ActionResult {
+    return this.applyCommand(this.playerFactionId, { type: 'RESPOND_ALLIANCE', offerId, accept });
+  }
+
+  breakPlayerAlliance(targetId: number): ActionResult {
+    return this.applyCommand(this.playerFactionId, { type: 'BREAK_ALLIANCE', targetId });
+  }
+
+  sendPlayerAid(targetId: number): ActionResult {
+    return this.applyCommand(this.playerFactionId, { type: 'SEND_AID', targetId });
+  }
+
   stepTick(): void {
     if (this.phase !== 'PLAYING') return;
 
     this.tickCount++;
     const dtSec = 1 / TICK_RATE;
 
-    // 1. Troop cap (excludes encircled pockets, applies civ_log_3 bonus) & logistic growth
+    // 1. Troop cap (excludes encircled pockets, adds non-encircled Cities + civ_log_3 bonus) & logistic growth
     for (let i = 0; i < this.factions.length; i++) {
       const f = this.factions[i];
       if (!f.alive) continue;
       const suppliedTiles = Math.max(0, f.tileCount - f.encircledTileCount);
+      const encircledCities =
+        f.encircledTileCount > 0
+          ? this.economy.countEncircledBuildings(this.grid, f.id, BuildingType.CITY)
+          : 0;
+      const activeCities = Math.max(0, f.cityCount - encircledCities);
       f.maxTroops = Math.round(
-        (TROOPS.BASE_CAP + suppliedTiles * TROOPS.TROOPS_PER_TILE) * f.troopCapMult
+        (TROOPS.BASE_CAP +
+          suppliedTiles * TROOPS.TROOPS_PER_TILE +
+          activeCities * ECONOMY.CITY.maxTroopsBonus) *
+          f.troopCapMult
       );
       const delta = computeLogisticGrowth(f.troops, f.maxTroops, dtSec);
       f.troops = Math.min(f.maxTroops, f.troops + delta);
@@ -602,8 +757,30 @@ export class GameEngine {
       this.economy
     );
 
-    // 4. Economy & stock production (excludes encircled pockets)
-    this.economy.tick(this.factions, dtSec, this.tickCount, this.grid);
+    // 4. Economy, discrete unit production & upkeep (excludes encircled pockets)
+    this.economy.tick(this.factions, dtSec, this.tickCount, this.grid, (faction, unitType) => {
+      if (faction.id === this.playerFactionId) {
+        this.pushFeed(`Unité prête : ${UNIT_DEFS[unitType].name}`, 'capture');
+        this.emitSound('factory_captured');
+      }
+    });
+
+    // 4a. Diplomacy & AI alliance offers
+    this.diplomacy.tick(
+      this.factions,
+      this.factionsById,
+      this.humanFactionIds,
+      this.tickCount,
+      this.rng,
+      (a, b) => {
+        this.combat.cancelOperationsBetween(a.id, b.id);
+        if (a.id === this.playerFactionId || b.id === this.playerFactionId) {
+          const other = a.id === this.playerFactionId ? b.name : a.name;
+          this.pushFeed(`Alliance conclue avec ${other} (+15% Or)`, 'diplomacy');
+          this.emitSound('tech_done');
+        }
+      }
+    );
 
     // 4b. Periodic encirclement check & history sample for EndScreen charts
     if (this.tickCount % COMBAT.ENCIRCLEMENT_CHECK_INTERVAL_TICKS === 0) {
@@ -845,6 +1022,7 @@ export class GameEngine {
   getSnapshot(): GameSnapshot {
     const totalLand = Math.max(1, this.grid.totalLandTiles);
 
+    const pRef = this.factionsById[this.playerFactionId];
     const summaries: FactionSummary[] = this.factions.map((f) => ({
       id: f.id,
       name: f.name,
@@ -858,6 +1036,8 @@ export class GameEngine {
       landShare: f.tileCount / totalLand,
       peakLandShare: f.peakTileCount / totalLand,
       rank: 0,
+      isAlly: Boolean(pRef && pRef.allies.includes(f.id)),
+      isTraitor: this.diplomacy.isTraitor(f, this.tickCount),
     }));
 
     summaries.sort((a, b) => {
@@ -875,16 +1055,35 @@ export class GameEngine {
       ? {
           gold: Math.floor(pObj.gold),
           goldPerSec: pObj.goldPerSec,
+          grossGoldPerSec: pObj.goldPerSec + pObj.upkeepPerSec,
+          upkeepPerSec: pObj.upkeepPerSec,
+          tradeBonusPct: Math.round(pObj.allies.length * DIPLOMACY.TRADE_GOLD_BONUS_PER_ALLY * 100),
           civCount: pObj.civCount,
           milCount: pObj.milCount,
           fortCount: pObj.fortCount,
           radarCount: pObj.radarCount,
+          cityCount: pObj.cityCount,
+          aaBatteryCount: pObj.aaBatteryCount,
           civCost: computeFactoryCost(BuildingType.CIV_FACTORY, pObj.civCount, pObj.factoryCostMult),
           milCost: computeFactoryCost(BuildingType.MIL_FACTORY, pObj.milCount, pObj.factoryCostMult),
           fortCost: computeFactoryCost(BuildingType.FORT, pObj.fortCount),
           radarCost: computeFactoryCost(BuildingType.RADAR, pObj.radarCount),
+          cityCost: computeFactoryCost(BuildingType.CITY, pObj.cityCount, pObj.factoryCostMult),
+          aaBatteryCost: computeFactoryCost(BuildingType.AA_BATTERY, pObj.aaBatteryCount),
           radarUnlocked: pObj.radarUnlocked,
+          aaUnlocked: pObj.completedTechs.includes('mil_aa_1'),
+          airUnlocked: pObj.completedTechs.includes('mil_air_1'),
           milCapacity: pObj.milCapacity,
+          prodPerSecTotal: pObj.prodPerSecTotal,
+          unitCap: pObj.unitCap,
+          totalUnits: getTotalUnitCount(pObj),
+          units: { ...pObj.units },
+          productionQueue: pObj.productionQueue.map((q) => ({ ...q })),
+          autoProduce: pObj.autoProduce,
+          airStrikeCooldownSec: Math.max(
+            0,
+            AIR_STRIKE.COOLDOWN_SEC - (this.tickCount - pObj.lastAirStrikeTick) / TICK_RATE
+          ),
           stockCap: pObj.stockCap,
           sliders: { ...pObj.sliders },
           locks: { ...pObj.locks },
@@ -894,6 +1093,31 @@ export class GameEngine {
           prodPerSec: { ...pObj.prodPerSec },
           netFlowPerSec: { ...pObj.netFlowPerSec },
           useStock: { ...pObj.useStock },
+        }
+      : null;
+
+    const playerDiplomacy: PlayerDiplomacySnapshot | null = pObj
+      ? {
+          allies: pObj.allies
+            .map((id) => this.factionsById[id])
+            .filter((f): f is Faction => Boolean(f))
+            .map((f) => ({
+              id: f.id,
+              name: f.name,
+              colorHex: f.color.hex,
+              troops: Math.floor(f.troops),
+              maxTroops: Math.floor(f.maxTroops),
+              alive: f.alive,
+            })),
+          incomingOffers: this.diplomacy.pendingOffers
+            .filter((o) => o.toId === pObj.id)
+            .map((o) => ({ ...o })),
+          outgoingTargetIds: this.diplomacy.pendingOffers
+            .filter((o) => o.fromId === pObj.id)
+            .map((o) => o.toId),
+          isTraitor: this.diplomacy.isTraitor(pObj, this.tickCount),
+          traitorSecLeft: this.diplomacy.getTraitorSecondsLeft(pObj, this.tickCount),
+          tradeBonusPct: Math.round(pObj.allies.length * DIPLOMACY.TRADE_GOLD_BONUS_PER_ALLY * 100),
         }
       : null;
 
@@ -967,6 +1191,7 @@ export class GameEngine {
       playerFaction,
       playerEconomy,
       playerTech,
+      playerDiplomacy,
       factions: summaries,
       playerAttacks,
       playerTransports,

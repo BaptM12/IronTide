@@ -112,43 +112,135 @@ export const BuildingType = {
   MIL_FACTORY: 2,
   FORT: 3,
   RADAR: 4,
+  CITY: 5,
+  AA_BATTERY: 6,
 } as const;
 
 export type BuildingTypeId = (typeof BuildingType)[keyof typeof BuildingType];
 
+export type UnitTypeId = 'tank' | 'artillery' | 'aircraft' | 'aa';
+
+export interface UnitDefinition {
+  readonly id: UnitTypeId;
+  readonly name: string;
+  readonly shortName: string;
+  readonly description: string;
+  readonly prodCost: number;
+  readonly goldCost: number;
+  readonly upkeepPerSec: number;
+  readonly techRequired: TechId | null;
+  readonly colorHex: string;
+}
+
+export const UNIT_DEFS: Record<UnitTypeId, UnitDefinition> = {
+  tank: {
+    id: 'tank',
+    name: 'Char d’assaut',
+    shortName: 'Char',
+    description: '+45 % puissance d’attaque',
+    prodCost: 40,
+    goldCost: 35,
+    upkeepPerSec: 0.18,
+    techRequired: null,
+    colorHex: '#f59e0b',
+  },
+  artillery: {
+    id: 'artillery',
+    name: 'Artillerie',
+    shortName: 'Art.',
+    description: '+35 % défense, réduit les Forts',
+    prodCost: 50,
+    goldCost: 45,
+    upkeepPerSec: 0.2,
+    techRequired: null,
+    colorHex: '#fb923c',
+  },
+  aircraft: {
+    id: 'aircraft',
+    name: 'Escadrille',
+    shortName: 'Avion',
+    description: 'Frappes aériennes ciblées [A]',
+    prodCost: 65,
+    goldCost: 60,
+    upkeepPerSec: 0.35,
+    techRequired: 'mil_air_1',
+    colorHex: '#38bdf8',
+  },
+  aa: {
+    id: 'aa',
+    name: 'AA Mobile',
+    shortName: 'AA',
+    description: 'Intercepte et abat les raids',
+    prodCost: 45,
+    goldCost: 40,
+    upkeepPerSec: 0.22,
+    techRequired: 'mil_aa_1',
+    colorHex: '#22c55e',
+  },
+};
+
+export const UNIT_LIST: readonly UnitDefinition[] = [
+  UNIT_DEFS.tank,
+  UNIT_DEFS.artillery,
+  UNIT_DEFS.aircraft,
+  UNIT_DEFS.aa,
+];
+
 export const ECONOMY = {
-  STARTING_GOLD: 180,
-  BASE_GOLD_PER_SEC: 1.5,
-  GOLD_PER_TILE_PER_SEC: 0.008,
+  STARTING_GOLD: 120,
+  BASE_GOLD_PER_SEC: 0.9,
+  GOLD_PER_TILE_PER_SEC: 0.005,
+  BASE_PROD_PER_SEC: 3,
+  BASE_UNIT_CAP: 6,
+  MAX_QUEUE_LENGTH: 5,
+  CITY: {
+    baseCost: 220,
+    costScaling: 0.25,
+    maxTroopsBonus: 2500,
+    goldPerSec: 2.0,
+    captureChance: 0.7,
+    label: 'Ville',
+  },
   CIV_FACTORY: {
-    baseCost: 100,
-    costScaling: 0.12,
-    goldPerSec: 6.0,
+    baseCost: 180,
+    costScaling: 0.22,
+    goldPerSec: 4.5,
     captureChance: 0.5,
     label: 'Usine Civile',
   },
   MIL_FACTORY: {
-    baseCost: 120,
-    costScaling: 0.12,
+    baseCost: 220,
+    costScaling: 0.2,
+    prodPerSec: 8,
+    unitCapBonus: 4,
     capacityBonus: 10,
     stockCapBonus: 150,
     captureChance: 0.5,
     label: 'Usine Militaire',
   },
   FORT: {
-    baseCost: 110,
-    costScaling: 0.08,
-    defenseRadius: 15,
+    baseCost: 150,
+    costScaling: 0.14,
+    defenseRadius: 16,
     defenseMult: 1.5,
     captureChance: 0,
     label: 'Fortification',
   },
   RADAR: {
-    baseCost: 160,
-    costScaling: 0.1,
-    revealRadius: 85,
+    baseCost: 190,
+    costScaling: 0.15,
+    revealRadius: 90,
     captureChance: 0,
     label: 'Radar',
+  },
+  AA_BATTERY: {
+    baseCost: 160,
+    costScaling: 0.15,
+    radius: 34,
+    airDamageReduction: 0.72,
+    shootdownChance: 0.45,
+    captureChance: 0,
+    label: 'Batterie AA',
   },
   BASE_MIL_CAPACITY: 4,
   BASE_STOCK_CAP: 120,
@@ -166,7 +258,30 @@ export const ECONOMY = {
     air: 0,
     aa: 0,
   },
-  EFFECT_DURATION_TICKS: 15,
+  EFFECT_DURATION_TICKS: 16,
+} as const;
+
+export const AIR_STRIKE = {
+  COOLDOWN_SEC: 12,
+  SPEED_CELLS_PER_SEC: 68,
+  BASE_TROOP_DAMAGE_MIN: 190,
+  BASE_TROOP_DAMAGE_RATIO: 0.09,
+  ADVANCED_DAMAGE_MULT: 1.35,
+  FACTORY_DESTROY_CHANCE: 0.35,
+  MOBILE_AA_REDUCTION: 0.6,
+  MOBILE_AA_SHOOTDOWN_BONUS: 0.25,
+  MAX_REDUCTION: 0.82,
+  EXPLOSION_TTL_TICKS: 10,
+} as const;
+
+export const DIPLOMACY = {
+  MAX_ALLIES: 3,
+  TRADE_GOLD_BONUS_PER_ALLY: 0.15,
+  BETRAYAL_DURATION_SEC: 18,
+  BETRAYAL_DEFENSE_PENALTY: 0.8,
+  OFFER_EXPIRE_SEC: 25,
+  AID_RATIO: 0.25,
+  AI_OFFER_INTERVAL_TICKS: 180,
 } as const;
 
 export const TACTICAL_COMBAT = {
@@ -278,7 +393,7 @@ export const TECH_TREE: readonly TechDefinition[] = [
     branch: 'air',
     tier: 1,
     name: 'Chasseurs',
-    description: 'Débloque Aviation (bonus +50 %)',
+    description: 'Débloque les Escadrilles (frappes ciblées)',
     durationSec: 22,
     prereq: null,
     baseTroopCost: 150,
@@ -290,7 +405,7 @@ export const TECH_TREE: readonly TechDefinition[] = [
     branch: 'air',
     tier: 2,
     name: 'Appui au sol',
-    description: 'Bonus aérien porté à +80 %',
+    description: '+35 % dégâts des frappes aériennes',
     durationSec: 32,
     prereq: 'mil_air_1',
     baseTroopCost: 250,
@@ -302,7 +417,7 @@ export const TECH_TREE: readonly TechDefinition[] = [
     branch: 'air',
     tier: 3,
     name: 'Bombardement',
-    description: 'Détruit des usines proches du front',
+    description: 'Les raids peuvent détruire des usines',
     durationSec: 42,
     prereq: 'mil_air_2',
     baseTroopCost: 350,
@@ -314,7 +429,7 @@ export const TECH_TREE: readonly TechDefinition[] = [
     branch: 'aa',
     tier: 1,
     name: 'Batteries Flak',
-    description: 'Débloque AA (-60 % air adverse)',
+    description: 'Débloque Batterie AA & AA Mobile',
     durationSec: 22,
     prereq: null,
     baseTroopCost: 150,
@@ -545,28 +660,28 @@ export interface NationColor {
 }
 
 export const NATION_COLORS: readonly NationColor[] = [
-  { name: 'Bleu Acier', r: 56, g: 130, b: 246, hex: '#3882f6' },
-  { name: 'Rouge Cramoisi', r: 220, g: 64, b: 64, hex: '#dc4040' },
-  { name: 'Vert Émeraude', r: 34, g: 175, b: 102, hex: '#22af66' },
-  { name: 'Laiton Impérial', r: 228, g: 176, b: 48, hex: '#e4b030' },
-  { name: 'Violet Royal', r: 147, g: 92, b: 235, hex: '#935ceb' },
-  { name: 'Cuivre Ardent', r: 238, g: 120, b: 42, hex: '#ee782a' },
-  { name: 'Cyan Boréal', r: 28, g: 185, b: 208, hex: '#1cb9d0' },
-  { name: 'Rose Magenta', r: 220, g: 72, b: 156, hex: '#dc489c' },
-  { name: 'Vert Olive', r: 134, g: 162, b: 58, hex: '#86a23a' },
-  { name: 'Teal Marin', r: 30, g: 146, b: 138, hex: '#1e928a' },
-  { name: 'Ocre Sable', r: 196, g: 142, b: 78, hex: '#c48e4e' },
-  { name: 'Indigo Acier', r: 92, g: 112, b: 214, hex: '#5c70d6' },
-  { name: 'Corail Vif', r: 244, g: 108, b: 104, hex: '#f46c68' },
-  { name: 'Citron Vert', r: 140, g: 208, b: 56, hex: '#8cd038' },
-  { name: 'Bordeaux', r: 164, g: 48, b: 76, hex: '#a4304c' },
-  { name: 'Ambre', r: 216, g: 140, b: 34, hex: '#d88c22' },
-  { name: 'Lavande', r: 168, g: 138, b: 240, hex: '#a88af0' },
-  { name: 'Turquoise', r: 52, g: 212, b: 178, hex: '#34d4b2' },
-  { name: 'Gris Ardoise', r: 136, g: 154, b: 176, hex: '#889ab0' },
-  { name: 'Pêche', r: 242, g: 156, b: 120, hex: '#f29c78' },
-  { name: 'Prune', r: 128, g: 58, b: 138, hex: '#803a8a' },
-  { name: 'Kaki Foncé', r: 104, g: 128, b: 84, hex: '#688054' },
+  { name: 'Bleu Azur', r: 46, g: 134, b: 255, hex: '#2e86ff' },
+  { name: 'Rouge Carmin', r: 240, g: 68, b: 68, hex: '#f04444' },
+  { name: 'Vert Menthe', r: 34, g: 197, b: 94, hex: '#22c55e' },
+  { name: 'Jaune Soleil', r: 250, g: 196, b: 28, hex: '#fac41c' },
+  { name: 'Violet Pop', r: 162, g: 92, b: 255, hex: '#a25cff' },
+  { name: 'Orange Mandarine', r: 255, g: 126, b: 36, hex: '#ff7e24' },
+  { name: 'Cyan Lagon', r: 18, g: 204, b: 224, hex: '#12cce0' },
+  { name: 'Rose Bonbon', r: 246, g: 78, b: 168, hex: '#f64ea8' },
+  { name: 'Lime Vif', r: 132, g: 222, b: 42, hex: '#84de2a' },
+  { name: 'Turquoise', r: 20, g: 184, b: 166, hex: '#14b8a6' },
+  { name: 'Caramel', r: 224, g: 148, b: 62, hex: '#e0943e' },
+  { name: 'Indigo Vif', r: 96, g: 112, b: 248, hex: '#6070f8' },
+  { name: 'Corail', r: 255, g: 106, b: 102, hex: '#ff6a66' },
+  { name: 'Chartreuse', r: 176, g: 224, b: 46, hex: '#b0e02e' },
+  { name: 'Framboise', r: 214, g: 48, b: 102, hex: '#d63066' },
+  { name: 'Ambre Doré', r: 245, g: 158, b: 11, hex: '#f59e0b' },
+  { name: 'Lavande', r: 176, g: 140, b: 255, hex: '#b08cff' },
+  { name: 'Aigue-Marine', r: 52, g: 228, b: 192, hex: '#34e4c0' },
+  { name: 'Ardoise Bleue', r: 120, g: 148, b: 182, hex: '#7894b6' },
+  { name: 'Pêche', r: 255, g: 158, b: 122, hex: '#ff9e7a' },
+  { name: 'Prune Vive', r: 168, g: 64, b: 188, hex: '#a840bc' },
+  { name: 'Pistache', r: 118, g: 176, b: 78, hex: '#76b04e' },
 ];
 
 export const AI_NATION_NAMES: readonly string[] = [

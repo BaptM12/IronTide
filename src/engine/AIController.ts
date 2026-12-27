@@ -2,14 +2,18 @@ import {
   AI,
   AI_ARCHETYPES,
   AI_NATION_NAMES,
+  AIR_STRIKE,
   BuildingType,
   ECONOMY,
   NATION_COLORS,
   TACTICAL_COMBAT,
+  TICK_RATE,
   TROOPS,
   TerrainType,
   type AIArchetype,
+  type BuildingTypeId,
   type TechId,
+  type UnitTypeId,
 } from '../config/balance';
 import type { CombatSystem } from './CombatSystem';
 import { computeFactoryCost, type EconomySystem } from './EconomySystem';
@@ -120,6 +124,18 @@ export class AIController {
         milCount: 0,
         fortCount: 0,
         radarCount: 0,
+        cityCount: 0,
+        aaBatteryCount: 0,
+        upkeepPerSec: 0,
+        unitCap: ECONOMY.BASE_UNIT_CAP,
+        prodPerSecTotal: ECONOMY.BASE_PROD_PER_SEC,
+        units: { tank: 0, artillery: 0, aircraft: 0, aa: 0 },
+        productionQueue: [],
+        autoProduce: null,
+        allies: [],
+        traitorUntilTick: -1,
+        betrayedBy: [],
+        lastAirStrikeTick: -9999,
         milCapacity: ECONOMY.BASE_MIL_CAPACITY,
         stockCap: ECONOMY.BASE_STOCK_CAP,
         sliders: { ground: 100, air: 0, aa: 0 },
@@ -259,6 +275,8 @@ export class AIController {
 
       this.evaluateTechAndSliders(bot, economy, tech, tickNumber);
       this.tryBuildStructure(grid, economy, bot, rng);
+      this.tryQueueUnit(bot, economy, tickNumber);
+      this.tryLaunchAirStrike(grid, combat, bot, factionsById, tickNumber);
 
       const fillRatio = bot.maxTroops > 0 ? bot.troops / bot.maxTroops : 0;
       const underAttack = tickNumber - bot.lastAttackedTick < 25;
@@ -323,6 +341,58 @@ export class AIController {
     }
   }
 
+  private tryQueueUnit(
+    bot: Faction,
+    economy: EconomySystem,
+    tickNumber: number
+  ): void {
+    if (bot.productionQueue.length >= 2 || bot.gold < 75) return;
+    const hitByAir = tickNumber - bot.lastHitByAirTick < 120;
+
+    let desired: UnitTypeId = 'tank';
+    if (hitByAir && bot.completedTechs.includes('mil_aa_1') && bot.units.aa < 2) {
+      desired = 'aa';
+    } else if (bot.archetype === 'sky_lord' && bot.completedTechs.includes('mil_air_1') && bot.units.aircraft < 2) {
+      desired = 'aircraft';
+    } else if (bot.archetype === 'fortress') {
+      if (bot.completedTechs.includes('mil_aa_1') && bot.units.aa < 2) desired = 'aa';
+      else desired = bot.units.artillery <= bot.units.tank ? 'artillery' : 'tank';
+    } else if (bot.archetype === 'land_blitz') {
+      desired = bot.units.tank <= bot.units.artillery * 2 ? 'tank' : 'artillery';
+    } else {
+      desired = bot.units.tank <= bot.units.artillery ? 'tank' : 'artillery';
+    }
+
+    economy.queueUnit(bot, desired);
+  }
+
+  private tryLaunchAirStrike(
+    grid: MapGrid,
+    combat: CombatSystem,
+    bot: Faction,
+    factionsById: readonly (Faction | undefined)[],
+    tickNumber: number
+  ): void {
+    if (bot.units.aircraft <= 0) return;
+    // Bots launch at most 1 deliberate Air Strike every 18-24s on active non-ally enemies
+    const minInterval = (AIR_STRIKE.COOLDOWN_SEC + 8) * TICK_RATE;
+    if (tickNumber - bot.lastAirStrikeTick < minInterval) return;
+
+    const active = combat.activeAttacks.find(
+      (a) =>
+        a.targetId !== 0 &&
+        ((a.attackerId === bot.id && !bot.allies.includes(a.targetId)) ||
+          (a.targetId === bot.id && !bot.allies.includes(a.attackerId)))
+    );
+    if (!active) return;
+
+    const enemyId = active.attackerId === bot.id ? active.targetId : active.attackerId;
+    const enemy = factionsById[enemyId];
+    if (!enemy || !enemy.alive) return;
+
+    combat.launchAirStrike(grid, factionsById, bot, enemy.capitalX, enemy.capitalY, tickNumber);
+  }
+
   private tryBuildStructure(
     grid: MapGrid,
     economy: EconomySystem,
@@ -331,9 +401,15 @@ export class AIController {
   ): void {
     if (bot.tileCount < 25) return;
 
-    let type: 1 | 2 | 3 = BuildingType.CIV_FACTORY;
-    if (bot.archetype === 'industrial') {
-      type = bot.civCount <= bot.milCount + 1 ? BuildingType.CIV_FACTORY : BuildingType.MIL_FACTORY;
+    let type: BuildingTypeId = BuildingType.CIV_FACTORY;
+    const hasAA = bot.completedTechs.includes('mil_aa_1');
+    if (hasAA && bot.aaBatteryCount < 1 && bot.gold >= 160 && bot.archetype !== 'land_blitz') {
+      type = BuildingType.AA_BATTERY;
+    } else if (bot.cityCount < 1 && bot.tileCount >= 65) {
+      type = BuildingType.CITY;
+    } else if (bot.archetype === 'industrial') {
+      if (bot.cityCount < 2 && bot.civCount >= 2) type = BuildingType.CITY;
+      else type = bot.civCount <= bot.milCount + 1 ? BuildingType.CIV_FACTORY : BuildingType.MIL_FACTORY;
     } else if (bot.archetype === 'fortress' && bot.civCount >= 1 && bot.fortCount < 2) {
       type = BuildingType.FORT;
     } else {
@@ -345,7 +421,11 @@ export class AIController {
         ? bot.civCount
         : type === BuildingType.MIL_FACTORY
           ? bot.milCount
-          : bot.fortCount;
+          : type === BuildingType.CITY
+            ? bot.cityCount
+            : type === BuildingType.AA_BATTERY
+              ? bot.aaBatteryCount
+              : bot.fortCount;
     const cost = computeFactoryCost(type, existing, bot.factoryCostMult);
     if (bot.gold < cost) return;
 
@@ -415,6 +495,7 @@ export class AIController {
     for (const nId of seen) {
       const f = factionsById[nId];
       if (!f || !f.alive) continue;
+      if (bot.allies.includes(nId)) continue;
       const score = f.troops * (0.85 + rng.next() * 0.3);
       if (score < bestScore) {
         bestScore = score;

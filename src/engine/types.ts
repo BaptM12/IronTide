@@ -1,5 +1,63 @@
-import type { AIArchetype, BuildingTypeId, MapPresetId, TechId, TerrainId } from '../config/balance';
+import type {
+  AIArchetype,
+  BuildingTypeId,
+  MapPresetId,
+  TechId,
+  TerrainId,
+  UnitTypeId,
+} from '../config/balance';
 import type { FrontierHeap } from './FrontierHeap';
+
+export interface UnitInventory {
+  tank: number;
+  artillery: number;
+  aircraft: number;
+  aa: number;
+}
+
+export interface ProductionQueueItem {
+  id: number;
+  unitType: UnitTypeId;
+  progress: number;
+  totalCost: number;
+}
+
+export interface AirStrikeMission {
+  id: number;
+  attackerId: number;
+  targetId: number;
+  colorHex: string;
+  fromX: number;
+  fromY: number;
+  targetX: number;
+  targetY: number;
+  x: number;
+  y: number;
+  angle: number;
+  phase: 'outbound' | 'returning';
+  intercepted: boolean;
+  shotDown: boolean;
+  damageMultiplier: number;
+  createdTick: number;
+}
+
+export interface StrikeExplosion {
+  x: number;
+  y: number;
+  createdTick: number;
+  durationTicks: number;
+  kind: 'bomb' | 'flak' | 'shootdown';
+}
+
+export interface AllianceOffer {
+  id: number;
+  fromId: number;
+  toId: number;
+  fromName: string;
+  fromColorHex: string;
+  createdTick: number;
+  expiresTick: number;
+}
 
 export type GamePhase = 'SPAWN' | 'PLAYING' | 'ENDED';
 
@@ -44,7 +102,7 @@ export interface ActiveResearch {
 export interface GameFeedEvent {
   id: number;
   text: string;
-  kind: 'elimination' | 'tech' | 'alert' | 'capture';
+  kind: 'elimination' | 'tech' | 'alert' | 'capture' | 'diplomacy';
   tick: number;
 }
 
@@ -136,6 +194,14 @@ export type MultiplayerCommand =
   | { type: 'SLIDER'; line: ProductionLine; value: number }
   | { type: 'LOCK'; line: ProductionLine }
   | { type: 'TOGGLE_STOCK'; line: ProductionLine }
+  | { type: 'QUEUE_UNIT'; unitType: UnitTypeId }
+  | { type: 'CANCEL_QUEUE'; itemId: number }
+  | { type: 'SET_AUTO_PRODUCE'; unitType: UnitTypeId | null }
+  | { type: 'LAUNCH_AIR_STRIKE'; x: number; y: number }
+  | { type: 'PROPOSE_ALLIANCE'; targetId: number }
+  | { type: 'RESPOND_ALLIANCE'; offerId: number; accept: boolean }
+  | { type: 'BREAK_ALLIANCE'; targetId: number }
+  | { type: 'SEND_AID'; targetId: number }
   | { type: 'START_TECH'; techId: TechId }
   | { type: 'CANCEL_ATTACK'; attackId: number }
   | { type: 'CANCEL_NAVAL'; navalId: number };
@@ -157,7 +223,14 @@ export type ActionFailureReason =
   | 'TECH_BUSY'
   | 'TECH_ALREADY_DONE'
   | 'TECH_PREREQ'
-  | 'TECH_EXCLUSIVE';
+  | 'TECH_EXCLUSIVE'
+  | 'ALLY_BLOCKED'
+  | 'UNIT_CAP'
+  | 'QUEUE_FULL'
+  | 'NO_AIRCRAFT'
+  | 'AIR_COOLDOWN'
+  | 'MAX_ALLIES'
+  | 'OFFER_EXPIRED';
 
 export interface ActionResult {
   ok: boolean;
@@ -197,6 +270,18 @@ export interface Faction {
   milCount: number;
   fortCount: number;
   radarCount: number;
+  cityCount: number;
+  aaBatteryCount: number;
+  upkeepPerSec: number;
+  unitCap: number;
+  prodPerSecTotal: number;
+  units: UnitInventory;
+  productionQueue: ProductionQueueItem[];
+  autoProduce: UnitTypeId | null;
+  allies: number[];
+  traitorUntilTick: number;
+  betrayedBy: number[];
+  lastAirStrikeTick: number;
   milCapacity: number;
   stockCap: number;
   sliders: ProductionSliders;
@@ -296,21 +381,39 @@ export interface FactionSummary {
   landShare: number;
   peakLandShare: number;
   rank: number;
+  isAlly: boolean;
+  isTraitor: boolean;
 }
 
 export interface PlayerEconomySnapshot {
   gold: number;
   goldPerSec: number;
+  grossGoldPerSec: number;
+  upkeepPerSec: number;
+  tradeBonusPct: number;
   civCount: number;
   milCount: number;
   fortCount: number;
   radarCount: number;
+  cityCount: number;
+  aaBatteryCount: number;
   civCost: number;
   milCost: number;
   fortCost: number;
   radarCost: number;
+  cityCost: number;
+  aaBatteryCost: number;
   radarUnlocked: boolean;
+  aaUnlocked: boolean;
+  airUnlocked: boolean;
   milCapacity: number;
+  prodPerSecTotal: number;
+  unitCap: number;
+  totalUnits: number;
+  units: UnitInventory;
+  productionQueue: ProductionQueueItem[];
+  autoProduce: UnitTypeId | null;
+  airStrikeCooldownSec: number;
   stockCap: number;
   sliders: ProductionSliders;
   locks: ProductionLocks;
@@ -320,6 +423,22 @@ export interface PlayerEconomySnapshot {
   prodPerSec: StockTriplet;
   netFlowPerSec: StockTriplet;
   useStock: StockToggles;
+}
+
+export interface PlayerDiplomacySnapshot {
+  allies: {
+    id: number;
+    name: string;
+    colorHex: string;
+    troops: number;
+    maxTroops: number;
+    alive: boolean;
+  }[];
+  incomingOffers: AllianceOffer[];
+  outgoingTargetIds: number[];
+  isTraitor: boolean;
+  traitorSecLeft: number;
+  tradeBonusPct: number;
 }
 
 export interface PlayerTechSnapshot {
@@ -362,6 +481,7 @@ export interface GameSnapshot {
   playerFaction: FactionSummary | null;
   playerEconomy: PlayerEconomySnapshot | null;
   playerTech: PlayerTechSnapshot | null;
+  playerDiplomacy: PlayerDiplomacySnapshot | null;
   factions: FactionSummary[];
   playerAttacks: AttackSummary[];
   playerTransports: NavalSummary[];

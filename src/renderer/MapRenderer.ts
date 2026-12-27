@@ -43,9 +43,12 @@ export function renderMapThumbnail(
 }
 
 /**
- * High-performance HOI4 × OpenFront Canvas renderer backed by an offscreen 600x400 ImageData.
- * Features double-layer political borders, encircled pocket hatching, 3D air formations
- * with drop shadows, AA tracers, artillery sparks, ship wakes, capital stars & vignette.
+ * Vibrant Cartoon / Cel-Shaded Canvas renderer backed by an offscreen 600×400 ImageData.
+ * Advance Wars × Polytopia × OpenFront aesthetic:
+ * - Azure oceans with drifting white wave crests & sandy shorelines
+ * - Comic ink borders & bright pastel territory washes
+ * - Thick-outlined vector cartoon buildings (City, Civ, Mil, Fort, AA Battery, Radar)
+ * - Clean single targeted AirStrikeMission squadrons with shadows & comic explosions
  */
 export class MapRenderer {
   private readonly offscreen: HTMLCanvasElement;
@@ -181,15 +184,16 @@ export class MapRenderer {
     hoverCell: { x: number; y: number } | null,
     buildMode: BuildingTypeId | null,
     nowMs: number,
-    showOverlays = true
+    showOverlays = true,
+    airStrikeMode = false
   ): void {
     this.syncTexture(engine);
 
     const vw = camera.viewportW;
     const vh = camera.viewportH;
 
-    // Deep war-room backdrop
-    ctx.fillStyle = '#040a14';
+    // Bright playful ocean backdrop surrounding the map sheet
+    ctx.fillStyle = '#1b629c';
     ctx.fillRect(0, 0, vw, vh);
 
     ctx.save();
@@ -197,32 +201,19 @@ export class MapRenderer {
     ctx.scale(camera.zoom, camera.zoom);
     ctx.translate(-camera.x, -camera.y);
 
-    // Subtle table shadow under map sheet
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillRect(-3, -3, MAP_WIDTH + 6, MAP_HEIGHT + 6);
+    // Crisp comic drop shadow under the map board
+    ctx.fillStyle = 'rgba(10, 32, 62, 0.45)';
+    ctx.fillRect(2, 3, MAP_WIDTH, MAP_HEIGHT);
 
     ctx.imageSmoothingEnabled = camera.zoom < 2.2;
     ctx.drawImage(this.offscreen, 0, 0);
 
-    // Cartographic graticule lines
-    ctx.strokeStyle = 'rgba(186, 230, 253, 0.065)';
-    ctx.lineWidth = Math.max(0.25, 0.6 / camera.zoom);
-    for (let gx = 60; gx < MAP_WIDTH; gx += 60) {
-      ctx.beginPath();
-      ctx.moveTo(gx, 0);
-      ctx.lineTo(gx, MAP_HEIGHT);
-      ctx.stroke();
-    }
-    for (let gy = 50; gy < MAP_HEIGHT; gy += 50) {
-      ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.lineTo(MAP_WIDTH, gy);
-      ctx.stroke();
-    }
+    // Subtle animated white wave crests on open ocean
+    this.renderOceanWaves(ctx, engine.grid, nowMs);
 
-    // Brass chart frame
-    ctx.strokeStyle = 'rgba(212, 166, 74, 0.42)';
-    ctx.lineWidth = Math.max(0.6, 1.3 / camera.zoom);
+    // Crisp dark ink frame around the board
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = Math.max(1, 2 / camera.zoom);
     ctx.strokeRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
 
     if (showOverlays && hoverCell && engine.grid.inBounds(hoverCell.x, hoverCell.y)) {
@@ -230,19 +221,32 @@ export class MapRenderer {
       const isWater = engine.grid.isWater(idx);
 
       if (engine.phase === 'SPAWN') {
-        const pulse = 0.85 + Math.sin(nowMs * 0.008) * 0.15;
+        const pulse = 0.9 + Math.sin(nowMs * 0.008) * 0.1;
         ctx.beginPath();
         ctx.arc(hoverCell.x + 0.5, hoverCell.y + 0.5, TROOPS.SPAWN_RADIUS * pulse, 0, Math.PI * 2);
-        ctx.fillStyle = isWater ? 'rgba(239, 68, 68, 0.28)' : 'rgba(52, 211, 153, 0.28)';
+        ctx.fillStyle = isWater ? 'rgba(239, 68, 68, 0.32)' : 'rgba(34, 197, 94, 0.32)';
         ctx.fill();
-        ctx.lineWidth = Math.max(0.6, 1.5 / camera.zoom);
-        ctx.strokeStyle = isWater ? '#f87171' : '#34d399';
+        ctx.lineWidth = Math.max(0.8, 1.8 / camera.zoom);
+        ctx.strokeStyle = isWater ? '#991b1b' : '#14532d';
         ctx.stroke();
-
+      } else if (engine.phase === 'PLAYING' && airStrikeMode) {
+        const ownerId = engine.grid.owner[idx];
+        const valid = !isWater && ownerId !== 0 && ownerId !== engine.playerFactionId;
+        const r = 10 + Math.sin(nowMs * 0.01) * 1.8;
         ctx.beginPath();
-        ctx.arc(hoverCell.x + 0.5, hoverCell.y + 0.5, 1.2, 0, Math.PI * 2);
-        ctx.fillStyle = isWater ? '#fecaca' : '#d1fae5';
+        ctx.arc(hoverCell.x + 0.5, hoverCell.y + 0.5, r, 0, Math.PI * 2);
+        ctx.fillStyle = valid ? 'rgba(239, 68, 68, 0.25)' : 'rgba(148, 163, 184, 0.2)';
         ctx.fill();
+        ctx.strokeStyle = valid ? '#ef4444' : '#475569';
+        ctx.lineWidth = Math.max(1, 2 / camera.zoom);
+        ctx.stroke();
+        // Crosshair ticks
+        ctx.beginPath();
+        ctx.moveTo(hoverCell.x - 14, hoverCell.y + 0.5);
+        ctx.lineTo(hoverCell.x + 15, hoverCell.y + 0.5);
+        ctx.moveTo(hoverCell.x + 0.5, hoverCell.y - 14);
+        ctx.lineTo(hoverCell.x + 0.5, hoverCell.y + 15);
+        ctx.stroke();
       } else if (engine.phase === 'PLAYING' && buildMode !== null) {
         const check = engine.canPlacePlayerBuilding(buildMode, hoverCell.x, hoverCell.y);
         const valid = check.ok;
@@ -251,24 +255,23 @@ export class MapRenderer {
             ? ECONOMY.FORT.defenseRadius
             : buildMode === BuildingType.RADAR
               ? ECONOMY.RADAR.revealRadius
-              : ECONOMY.MIN_BUILDING_SPACING;
+              : buildMode === BuildingType.AA_BATTERY
+                ? ECONOMY.AA_BATTERY.radius
+                : ECONOMY.MIN_BUILDING_SPACING;
 
         ctx.beginPath();
         ctx.arc(hoverCell.x + 0.5, hoverCell.y + 0.5, previewRadius, 0, Math.PI * 2);
-        ctx.fillStyle = valid ? 'rgba(52, 211, 153, 0.14)' : 'rgba(248, 113, 113, 0.16)';
+        ctx.fillStyle = valid ? 'rgba(34, 197, 94, 0.2)' : 'rgba(239, 68, 68, 0.22)';
         ctx.fill();
-        ctx.strokeStyle = valid ? 'rgba(52, 211, 153, 0.85)' : 'rgba(248, 113, 113, 0.85)';
-        ctx.lineWidth = Math.max(0.6, 1.4 / camera.zoom);
-        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = valid ? '#15803d' : '#b91c1c';
+        ctx.lineWidth = Math.max(0.8, 1.8 / camera.zoom);
+        ctx.setLineDash([4, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
       } else if (engine.phase === 'PLAYING' && !isWater) {
         const ownerId = engine.grid.owner[idx];
-        ctx.strokeStyle =
-          ownerId === engine.playerFactionId
-            ? 'rgba(255, 255, 255, 0.55)'
-            : 'rgba(245, 193, 76, 0.9)';
-        ctx.lineWidth = Math.max(0.6, 1.5 / camera.zoom);
+        ctx.strokeStyle = ownerId === engine.playerFactionId ? '#ffffff' : '#0f172a';
+        ctx.lineWidth = Math.max(0.7, 1.6 / camera.zoom);
         ctx.strokeRect(hoverCell.x, hoverCell.y, 1, 1);
       }
     }
@@ -282,37 +285,44 @@ export class MapRenderer {
       if (engine.phase === 'PLAYING' && buildMode !== null && hoverCell) {
         const check = engine.canPlacePlayerBuilding(buildMode, hoverCell.x, hoverCell.y);
         const pt = camera.worldToScreen(hoverCell.x + 0.5, hoverCell.y + 0.5);
-        this.drawFactoryIcon(
-          ctx,
-          pt.x,
-          pt.y,
-          buildMode,
-          check.ok ? '#10b981' : '#ef4444',
-          10,
-          0.9
-        );
+        this.drawCartoonBuilding(ctx, pt.x, pt.y, buildMode, 11, check.ok ? 0.95 : 0.65);
       }
       this.renderFrontSparks(ctx, camera, engine);
       this.renderActiveAttackIndicators(ctx, camera, engine, nowMs);
       this.renderNavalTransports(ctx, camera, engine, nowMs);
-      this.renderAirSorties(ctx, camera, engine);
+      this.renderAirStrikes(ctx, camera, engine);
+      this.renderStrikeExplosions(ctx, camera, engine);
       this.renderAAFlak(ctx, camera, engine);
       this.renderNationLabels(ctx, camera, engine);
     }
+  }
 
-    // Subtle cinematic vignette around viewport edges
-    const vig = ctx.createRadialGradient(
-      vw * 0.5,
-      vh * 0.5,
-      Math.min(vw, vh) * 0.36,
-      vw * 0.5,
-      vh * 0.5,
-      Math.max(vw, vh) * 0.78
-    );
-    vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(2,6,14,0.42)');
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, vw, vh);
+  private renderOceanWaves(
+    ctx: CanvasRenderingContext2D,
+    grid: MapGrid,
+    nowMs: number
+  ): void {
+    const drift = Math.sin(nowMs * 0.0014) * 3.5;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = 0.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let y = 22; y < MAP_HEIGHT - 16; y += 34) {
+      for (let x = 24 + ((y * 7) % 28); x < MAP_WIDTH - 24; x += 56) {
+        const wx = Math.round(x + drift);
+        if (wx < 4 || wx > MAP_WIDTH - 12) continue;
+        const idx = y * MAP_WIDTH + wx;
+        if (
+          grid.terrain[idx] === TerrainType.WATER &&
+          grid.terrain[idx + 6] === TerrainType.WATER &&
+          grid.elevation[idx] < 105
+        ) {
+          ctx.moveTo(wx, y);
+          ctx.quadraticCurveTo(wx + 3, y - 1.6, wx + 6, y);
+        }
+      }
+    }
+    ctx.stroke();
   }
 
   private renderFrontSparks(
@@ -334,111 +344,151 @@ export class MapRenderer {
 
       ctx.save();
       if (s.kind === 'artillery') {
-        // Tracer arc + impact flash
         const cx = p0.x + (p1.x - p0.x) * t;
-        const cy = p0.y + (p1.y - p0.y) * t - Math.sin(t * Math.PI) * 8;
+        const cy = p0.y + (p1.y - p0.y) * t - Math.sin(t * Math.PI) * 6;
         ctx.beginPath();
-        ctx.moveTo(cx - (p1.x - p0.x) * 0.16, cy - (p1.y - p0.y) * 0.16);
-        ctx.lineTo(cx, cy);
-        ctx.strokeStyle = `rgba(253, 224, 71, ${alpha * 0.9})`;
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(cx, cy, 2.2 * alpha + 0.8, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(251, 146, 60, ${alpha})`;
+        ctx.arc(cx, cy, 2.8 * alpha + 1, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 224, 66, ${alpha})`;
         ctx.fill();
+        ctx.strokeStyle = `rgba(15, 23, 42, ${alpha * 0.7})`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
       } else {
-        // Rising battlefield smoke puff
         ctx.beginPath();
-        ctx.arc(p0.x, p0.y - t * 5, 2.5 + t * 5.5, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(30, 41, 59, ${alpha * 0.35})`;
+        ctx.arc(p0.x, p0.y - t * 5, 2.6 + t * 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.55})`;
         ctx.fill();
       }
       ctx.restore();
     }
   }
 
-  private renderAirSorties(
+  private renderAirStrikes(
     ctx: CanvasRenderingContext2D,
     camera: Camera,
     engine: GameEngine
   ): void {
-    const sorties = engine.combat.airSorties;
-    if (sorties.length === 0) return;
+    const strikes = engine.combat.airStrikes;
+    if (strikes.length === 0) return;
 
-    const drawPlane = (sx: number, sy: number, angle: number, color: string, scale: number) => {
+    const drawPlane = (sx: number, sy: number, angle: number, color: string, outline: boolean) => {
       ctx.save();
       ctx.translate(sx, sy);
       ctx.rotate(angle);
-      ctx.scale(scale, scale);
-      ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.moveTo(7.5, 0);
-      ctx.lineTo(-1.5, -1.6);
-      ctx.lineTo(-3.8, -6.4);
-      ctx.lineTo(-5.2, -6.4);
-      ctx.lineTo(-4, -1.2);
-      ctx.lineTo(-7.2, -2.8);
-      ctx.lineTo(-7.2, 2.8);
-      ctx.lineTo(-4, 1.2);
-      ctx.lineTo(-5.2, 6.4);
-      ctx.lineTo(-3.8, 6.4);
-      ctx.lineTo(-1.5, 1.6);
+      ctx.moveTo(11, 0);
+      ctx.lineTo(1, -2.6);
+      ctx.lineTo(-3, -10);
+      ctx.lineTo(-6.5, -10);
+      ctx.lineTo(-4.5, -2.2);
+      ctx.lineTo(-10, -4.8);
+      ctx.lineTo(-10, 4.8);
+      ctx.lineTo(-4.5, 2.2);
+      ctx.lineTo(-6.5, 10);
+      ctx.lineTo(-3, 10);
+      ctx.lineTo(1, 2.6);
       ctx.closePath();
+      ctx.fillStyle = color;
       ctx.fill();
+      if (outline) {
+        ctx.lineWidth = 2;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#0f172a';
+        ctx.stroke();
+      }
       ctx.restore();
     };
 
-    for (let i = 0; i < sorties.length; i++) {
-      const s = sorties[i];
-      const t = (engine.tickCount - s.createdTick) / Math.max(1, s.durationTicks);
-      if (t < 0 || t > 1) continue;
+    for (let i = 0; i < strikes.length; i++) {
+      const m = strikes[i];
+      const cur = camera.worldToScreen(m.x, m.y);
+      const tgt = camera.worldToScreen(m.targetX, m.targetY);
 
-      const x = s.fromX + (s.toX - s.fromX) * t;
-      const y = s.fromY + (s.toY - s.fromY) * t;
-      const tailT = Math.max(0, t - 0.3);
-      const tx = s.fromX + (s.toX - s.fromX) * tailT;
-      const ty = s.fromY + (s.toY - s.fromY) * tailT;
+      // Clean dashed flight path while outbound
+      if (m.phase === 'outbound') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(cur.x, cur.y);
+        ctx.lineTo(tgt.x, tgt.y);
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
 
-      const pHead = camera.worldToScreen(x, y);
-      const pTail = camera.worldToScreen(tx, ty);
-      const angle = Math.atan2(pHead.y - pTail.y, pHead.x - pTail.x);
-      const alpha = t < 0.14 ? t / 0.14 : t > 0.85 ? (1 - t) / 0.15 : 1;
+        // Target bullseye
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(tgt.x, tgt.y, 7, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
 
-      const nx = -Math.sin(angle);
-      const ny = Math.cos(angle);
-      const wingOff = 7;
-
-      // Ground drop shadow (3D altitude illusion)
+      // White contrail behind aircraft
+      const tx = cur.x - Math.cos(m.angle) * 28;
+      const ty = cur.y - Math.sin(m.angle) * 28;
       ctx.save();
-      ctx.globalAlpha = alpha * 0.28;
-      drawPlane(pHead.x + 8, pHead.y + 10, angle, '#020617', 0.85);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(cur.x, cur.y);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.stroke();
       ctx.restore();
 
-      // Double contrails
+      // Ground drop shadow
       ctx.save();
+      ctx.globalAlpha = 0.28;
+      drawPlane(cur.x + 8, cur.y + 10, m.angle, '#0f172a', false);
+      ctx.restore();
+
+      // Crisp cartoon bomber plane
+      drawPlane(cur.x, cur.y, m.angle, m.colorHex, true);
+    }
+  }
+
+  private renderStrikeExplosions(
+    ctx: CanvasRenderingContext2D,
+    camera: Camera,
+    engine: GameEngine
+  ): void {
+    const list = engine.combat.strikeExplosions;
+    if (list.length === 0) return;
+
+    for (let i = 0; i < list.length; i++) {
+      const ex = list[i];
+      const t = (engine.tickCount - ex.createdTick) / Math.max(1, ex.durationTicks);
+      if (t < 0 || t > 1) continue;
+      const p = camera.worldToScreen(ex.x, ex.y);
+      const r = 6 + t * (ex.kind === 'shootdown' ? 18 : 22);
+      const alpha = 1 - t;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      // Cartoon starburst spike ring
       ctx.beginPath();
-      ctx.moveTo(pTail.x, pTail.y);
-      ctx.lineTo(pHead.x, pHead.y);
-      ctx.strokeStyle = `rgba(241, 245, 249, ${alpha * 0.5})`;
-      ctx.lineWidth = 1.5;
+      const spikes = 8;
+      for (let s = 0; s < spikes * 2; s++) {
+        const rad = s % 2 === 0 ? r : r * 0.55;
+        const a = (s * Math.PI) / spikes + t * 0.5;
+        const px = p.x + Math.cos(a) * rad;
+        const py = p.y + Math.sin(a) * rad;
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = ex.kind === 'shootdown' ? '#22c55e' : '#f97316';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#0f172a';
       ctx.stroke();
 
-      // Leader + wingman V-formation
-      ctx.globalAlpha = alpha;
-      drawPlane(pHead.x, pHead.y, angle, s.colorHex, 1.0);
-      drawPlane(
-        pHead.x - Math.cos(angle) * 6 + nx * wingOff,
-        pHead.y - Math.sin(angle) * 6 + ny * wingOff,
-        angle,
-        s.colorHex,
-        0.78
-      );
-      // Warm engine glow on leader
-      ctx.fillStyle = `rgba(254, 240, 138, ${alpha * 0.9})`;
       ctx.beginPath();
-      ctx.arc(pHead.x - Math.cos(angle) * 7, pHead.y - Math.sin(angle) * 7, 1.4, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, r * 0.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#fef08a';
       ctx.fill();
       ctx.restore();
     }
@@ -458,36 +508,22 @@ export class MapRenderer {
       if (t < 0 || t > 1) continue;
 
       const pos = camera.worldToScreen(b.x, b.y);
-      const r = 3 + t * 9.5;
+      const r = 4 + t * 10;
 
       ctx.save();
-      // Rising AA tracer line in early frames
-      if (t < 0.35) {
-        const ta = 1 - t / 0.35;
-        ctx.beginPath();
-        ctx.moveTo(pos.x + (b.seed - 0.5) * 14, pos.y + 18);
-        ctx.lineTo(pos.x, pos.y);
-        ctx.strokeStyle = `rgba(251, 191, 36, ${ta * 0.7})`;
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      }
-
-      // Flak smoke ring
+      ctx.globalAlpha = 1 - t;
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(15, 23, 42, ${(1 - t) * 0.56})`;
+      ctx.fillStyle = '#334155';
       ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#0f172a';
+      ctx.stroke();
 
-      // White-hot core burst
-      if (t < 0.45) {
-        const flashAlpha = 1 - t / 0.45;
+      if (t < 0.5) {
         ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 2.2 + t * 6.5, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(253, 186, 116, ${flashAlpha * 0.95})`;
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 1.5, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha})`;
+        ctx.arc(pos.x, pos.y, r * 0.55, 0, Math.PI * 2);
+        ctx.fillStyle = '#fde047';
         ctx.fill();
       }
       ctx.restore();
@@ -501,120 +537,181 @@ export class MapRenderer {
     nowMs: number
   ): void {
     const buildings = engine.economy.buildings;
-    const sweepAngle = (nowMs * 0.0012) % (Math.PI * 2);
+    const sweepAngle = (nowMs * 0.0014) % (Math.PI * 2);
 
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i];
-      if (b.type !== BuildingType.RADAR || b.ownerId !== engine.playerFactionId) continue;
+      if (b.ownerId !== engine.playerFactionId) continue;
 
-      const pos = camera.worldToScreen(b.x + 0.5, b.y + 0.5);
-      const rPx = ECONOMY.RADAR.revealRadius * camera.zoom;
+      if (b.type === BuildingType.RADAR) {
+        const pos = camera.worldToScreen(b.x + 0.5, b.y + 0.5);
+        const rPx = ECONOMY.RADAR.revealRadius * camera.zoom;
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(pos.x, pos.y, rPx, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(34, 211, 238, 0.045)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
-      ctx.lineWidth = 1.2;
-      ctx.setLineDash([6, 6]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, rPx, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(14, 165, 233, 0.08)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(14, 165, 233, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-      ctx.beginPath();
-      ctx.moveTo(pos.x, pos.y);
-      ctx.arc(pos.x, pos.y, rPx, sweepAngle - 0.35, sweepAngle);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
-      ctx.fill();
-      ctx.restore();
+        ctx.beginPath();
+        ctx.moveTo(pos.x, pos.y);
+        ctx.arc(pos.x, pos.y, rPx, sweepAngle - 0.32, sweepAngle);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+        ctx.fill();
+        ctx.restore();
+      } else if (b.type === BuildingType.AA_BATTERY) {
+        const pos = camera.worldToScreen(b.x + 0.5, b.y + 0.5);
+        const rPx = ECONOMY.AA_BATTERY.radius * camera.zoom;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, rPx, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(34, 197, 94, 0.42)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
-  private drawFactoryIcon(
+  private drawCartoonBuilding(
     ctx: CanvasRenderingContext2D,
     sx: number,
     sy: number,
     type: BuildingTypeId,
-    borderColor: string,
-    halfSize: number,
+    size: number,
     alpha = 1
   ): void {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(sx, sy);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
 
-    const r = Math.max(2, halfSize * 0.35);
-    const s = halfSize;
+    const s = size;
+    const stroke = Math.max(1.4, s * 0.18);
+
+    // Round white-cream sticker pill backing for crisp cartoon contrast on any territory color
     ctx.beginPath();
-    ctx.moveTo(-s + r, -s);
-    ctx.lineTo(s - r, -s);
-    ctx.quadraticCurveTo(s, -s, s, -s + r);
-    ctx.lineTo(s, s - r);
-    ctx.quadraticCurveTo(s, s, s - r, s);
-    ctx.lineTo(-s + r, s);
-    ctx.quadraticCurveTo(-s, s, -s, s - r);
-    ctx.lineTo(-s, -s + r);
-    ctx.quadraticCurveTo(-s, -s, -s + r, -s);
-    ctx.closePath();
-
-    ctx.fillStyle =
-      type === BuildingType.CIV_FACTORY
-        ? 'rgba(28, 25, 16, 0.94)'
-        : type === BuildingType.MIL_FACTORY
-          ? 'rgba(28, 16, 20, 0.94)'
-          : type === BuildingType.FORT
-            ? 'rgba(22, 28, 38, 0.95)'
-            : 'rgba(12, 28, 36, 0.95)';
+    ctx.arc(0, 0, s * 1.02, 0, Math.PI * 2);
+    ctx.fillStyle = '#fffdf7';
     ctx.fill();
-    ctx.lineWidth = Math.max(1.2, halfSize * 0.22);
-    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = stroke;
+    ctx.strokeStyle = '#0f172a';
     ctx.stroke();
 
-    const p = halfSize * 0.56;
-    if (type === BuildingType.CIV_FACTORY) {
+    const p = s * 0.62;
+    if (type === BuildingType.CITY) {
+      // 3 cute cartoon mini-buildings with colored roofs
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(-p, -p * 0.15, p * 0.72, p * 0.95);
+      ctx.strokeRect(-p, -p * 0.15, p * 0.72, p * 0.95);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-p * 0.3, -p * 0.65, p * 0.72, p * 1.45);
+      ctx.strokeRect(-p * 0.3, -p * 0.65, p * 0.72, p * 1.45);
+
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillRect(p * 0.35, -p * 0.05, p * 0.6, p * 0.85);
+      ctx.strokeRect(p * 0.35, -p * 0.05, p * 0.6, p * 0.85);
+
+      // Red roof accent
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.moveTo(-p * 0.42, -p * 0.62);
+      ctx.lineTo(p * 0.06, -p * 1.05);
+      ctx.lineTo(p * 0.54, -p * 0.62);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (type === BuildingType.CIV_FACTORY) {
+      // Golden sawtooth workshop
       ctx.fillStyle = '#fbbf24';
       ctx.beginPath();
-      ctx.moveTo(-p, p);
-      ctx.lineTo(-p, -p * 0.15);
-      ctx.lineTo(-p * 0.1, -p * 0.72);
-      ctx.lineTo(-p * 0.1, -p * 0.15);
-      ctx.lineTo(p * 0.8, -p * 0.72);
-      ctx.lineTo(p * 0.8, p);
+      ctx.moveTo(-p, p * 0.85);
+      ctx.lineTo(-p, -p * 0.1);
+      ctx.lineTo(-p * 0.05, -p * 0.75);
+      ctx.lineTo(-p * 0.05, -p * 0.1);
+      ctx.lineTo(p * 0.9, -p * 0.75);
+      ctx.lineTo(p * 0.9, p * 0.85);
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
     } else if (type === BuildingType.MIL_FACTORY) {
-      ctx.fillStyle = '#f87171';
-      ctx.fillRect(-p, -p * 0.1, p * 2, p * 1.1);
-      ctx.fillRect(p * 0.2, -p * 0.95, p * 0.45, p * 0.9);
-      ctx.fillStyle = '#fee2e2';
-      ctx.fillRect(-p * 0.65, p * 0.2, p * 0.4, p * 0.4);
-      ctx.fillRect(-p * 0.1, p * 0.2, p * 0.4, p * 0.4);
+      // Red/steel dual-stack foundry
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(-p, -p * 0.1, p * 1.9, p * 0.95);
+      ctx.strokeRect(-p, -p * 0.1, p * 1.9, p * 0.95);
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(-p * 0.65, -p * 0.95, p * 0.42, p * 0.85);
+      ctx.strokeRect(-p * 0.65, -p * 0.95, p * 0.42, p * 0.85);
+      ctx.fillRect(p * 0.15, -p * 0.95, p * 0.42, p * 0.85);
+      ctx.strokeRect(p * 0.15, -p * 0.95, p * 0.42, p * 0.85);
     } else if (type === BuildingType.FORT) {
-      ctx.fillStyle = '#cbd5e1';
+      // Crenellated cartoon castle tower/shield
+      ctx.fillStyle = '#94a3b8';
       ctx.beginPath();
-      ctx.moveTo(0, -p * 0.95);
-      ctx.lineTo(p * 0.9, -p * 0.45);
-      ctx.lineTo(p * 0.7, p * 0.45);
-      ctx.lineTo(0, p * 0.98);
-      ctx.lineTo(-p * 0.7, p * 0.45);
-      ctx.lineTo(-p * 0.9, -p * 0.45);
+      ctx.moveTo(-p * 0.75, p * 0.85);
+      ctx.lineTo(-p * 0.75, -p * 0.4);
+      ctx.lineTo(-p * 0.9, -p * 0.4);
+      ctx.lineTo(-p * 0.9, -p * 0.85);
+      ctx.lineTo(-p * 0.3, -p * 0.85);
+      ctx.lineTo(-p * 0.3, -p * 0.45);
+      ctx.lineTo(p * 0.3, -p * 0.45);
+      ctx.lineTo(p * 0.3, -p * 0.85);
+      ctx.lineTo(p * 0.9, -p * 0.85);
+      ctx.lineTo(p * 0.9, -p * 0.4);
+      ctx.lineTo(p * 0.75, -p * 0.4);
+      ctx.lineTo(p * 0.75, p * 0.85);
       ctx.closePath();
       ctx.fill();
-    } else if (type === BuildingType.RADAR) {
-      ctx.strokeStyle = '#22d3ee';
-      ctx.lineWidth = Math.max(1.2, halfSize * 0.18);
+      ctx.stroke();
+    } else if (type === BuildingType.AA_BATTERY) {
+      // Green & yellow dual-barrel AA turret
+      ctx.fillStyle = '#22c55e';
       ctx.beginPath();
-      ctx.arc(0, p * 0.15, p * 0.7, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.arc(0, p * 0.25, p * 0.65, Math.PI, 0);
+      ctx.lineTo(p * 0.65, p * 0.75);
+      ctx.lineTo(-p * 0.65, p * 0.75);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = Math.max(2, s * 0.25);
+      ctx.beginPath();
+      ctx.moveTo(-p * 0.2, p * 0.1);
+      ctx.lineTo(-p * 0.65, -p * 0.85);
+      ctx.moveTo(p * 0.2, p * 0.1);
+      ctx.lineTo(p * 0.65, -p * 0.85);
+      ctx.stroke();
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = Math.max(1, s * 0.1);
+      ctx.beginPath();
+      ctx.moveTo(-p * 0.2, p * 0.1);
+      ctx.lineTo(-p * 0.65, -p * 0.85);
+      ctx.moveTo(p * 0.2, p * 0.1);
+      ctx.lineTo(p * 0.65, -p * 0.85);
+      ctx.stroke();
+    } else if (type === BuildingType.RADAR) {
+      // Bright cyan radar dish
+      ctx.fillStyle = '#06b6d4';
+      ctx.beginPath();
+      ctx.arc(0, -p * 0.05, p * 0.7, Math.PI * 0.9, Math.PI * 2.1);
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
       ctx.beginPath();
       ctx.moveTo(0, p * 0.2);
-      ctx.lineTo(0, p * 0.92);
+      ctx.lineTo(0, p * 0.85);
+      ctx.moveTo(-p * 0.45, p * 0.85);
+      ctx.lineTo(p * 0.45, p * 0.85);
       ctx.stroke();
-      ctx.fillStyle = '#a5f3fc';
-      ctx.beginPath();
-      ctx.arc(0, -p * 0.18, p * 0.22, 0, Math.PI * 2);
-      ctx.fill();
     }
 
     ctx.restore();
@@ -628,7 +725,7 @@ export class MapRenderer {
     const buildings = engine.economy.buildings;
     if (buildings.length === 0) return;
 
-    const halfSize = Math.min(9.5, Math.max(4.5, camera.zoom * 2.4));
+    const size = Math.min(9.5, Math.max(5.5, camera.zoom * 2.7));
 
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i];
@@ -641,19 +738,7 @@ export class MapRenderer {
       ) {
         continue;
       }
-
-      const owner = engine.factionsById[b.ownerId];
-      const borderColor =
-        b.type === BuildingType.CIV_FACTORY
-          ? '#fbbf24'
-          : b.type === BuildingType.MIL_FACTORY
-            ? owner && owner.isPlayer
-              ? '#f87171'
-              : '#fb7185'
-            : b.type === BuildingType.FORT
-              ? '#cbd5e1'
-              : '#22d3ee';
-      this.drawFactoryIcon(ctx, pos.x, pos.y, b.type, borderColor, halfSize, 0.96);
+      this.drawCartoonBuilding(ctx, pos.x, pos.y, b.type, size, 1);
     }
   }
 
@@ -670,12 +755,12 @@ export class MapRenderer {
       const age = (engine.tickCount - ef.createdTick) / ECONOMY.EFFECT_DURATION_TICKS;
       if (age < 0 || age > 1) continue;
       const pos = camera.worldToScreen(ef.x + 0.5, ef.y + 0.5);
-      const radius = 6 + age * 20;
+      const radius = 7 + age * 20;
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
-      ctx.strokeStyle = ef.kind === 'destroyed' ? '#fb923c' : '#fde047';
+      ctx.strokeStyle = ef.kind === 'destroyed' ? '#ef4444' : '#facc15';
       ctx.globalAlpha = 1 - age;
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 3;
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
@@ -705,11 +790,11 @@ export class MapRenderer {
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
       ctx.strokeStyle =
-        a.attackerId === engine.playerFactionId
-          ? `rgba(250, 204, 21, ${0.78 - pulse * 0.35})`
-          : `rgba(248, 113, 113, ${0.88 - pulse * 0.35})`;
-      ctx.lineWidth = 2;
+        a.attackerId === engine.playerFactionId ? '#facc15' : '#ef4444';
+      ctx.globalAlpha = 0.9 - pulse * 0.35;
+      ctx.lineWidth = 2.6;
       ctx.stroke();
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -723,7 +808,6 @@ export class MapRenderer {
     if (transports.length === 0) return;
 
     const dashOffset = -(nowMs * 0.03) % 16;
-    const sonar = (nowMs * 0.002) % 1;
 
     for (let i = 0; i < transports.length; i++) {
       const tr = transports[i];
@@ -740,54 +824,35 @@ export class MapRenderer {
       }
       ctx.setLineDash([5, 5]);
       ctx.lineDashOffset = dashOffset;
-      ctx.strokeStyle = attacker.color.hex;
-      ctx.globalAlpha = 0.72;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.globalAlpha = 0.85;
+      ctx.lineWidth = 2.4;
       ctx.stroke();
       ctx.restore();
 
-      // Sonar target ring
       const landPt = camera.worldToScreen(tr.targetLandX + 0.5, tr.targetLandY + 0.5);
       ctx.beginPath();
-      ctx.arc(landPt.x, landPt.y, 4 + sonar * 8, 0, Math.PI * 2);
-      ctx.strokeStyle = attacker.color.hex;
-      ctx.globalAlpha = (1 - sonar) * 0.7;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-
-      ctx.beginPath();
-      ctx.arc(landPt.x, landPt.y, 3.5, 0, Math.PI * 2);
+      ctx.arc(landPt.x, landPt.y, 4, 0, Math.PI * 2);
       ctx.fillStyle = attacker.color.hex;
       ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.6;
       ctx.stroke();
 
-      // V-shaped white water wake behind vessel
+      // Chunky cartoon transport boat
       ctx.save();
       ctx.translate(start.x, start.y);
       ctx.rotate(tr.angle);
       ctx.beginPath();
-      ctx.moveTo(-4, 0);
-      ctx.lineTo(-16, -7);
-      ctx.moveTo(-4, 0);
-      ctx.lineTo(-16, 7);
-      ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-
-      // Armored assault hull
-      ctx.beginPath();
-      ctx.moveTo(9, 0);
-      ctx.lineTo(-6, -5);
-      ctx.lineTo(-3, 0);
-      ctx.lineTo(-6, 5);
+      ctx.moveTo(10, 0);
+      ctx.lineTo(-7, -5.5);
+      ctx.lineTo(-4, 0);
+      ctx.lineTo(-7, 5.5);
       ctx.closePath();
       ctx.fillStyle = attacker.color.hex;
       ctx.fill();
       ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 2;
       ctx.stroke();
       ctx.restore();
 
@@ -796,9 +861,9 @@ export class MapRenderer {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
       ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.strokeStyle = '#0f172a';
       ctx.strokeText(label, start.x, start.y - 8);
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = '#ffffff';
       ctx.fillText(label, start.x, start.y - 8);
     }
   }
@@ -808,7 +873,7 @@ export class MapRenderer {
     ctx.translate(sx, sy);
     ctx.beginPath();
     for (let i = 0; i < 10; i++) {
-      const rad = i % 2 === 0 ? r : r * 0.45;
+      const rad = i % 2 === 0 ? r : r * 0.48;
       const a = (i * Math.PI) / 5 - Math.PI / 2;
       if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
       else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
@@ -816,8 +881,8 @@ export class MapRenderer {
     ctx.closePath();
     ctx.fillStyle = color;
     ctx.fill();
-    ctx.strokeStyle = '#090e1a';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.6;
     ctx.stroke();
     ctx.restore();
   }
@@ -832,7 +897,6 @@ export class MapRenderer {
 
     const factions = engine.factions;
     const viewer = engine.factionsById[engine.playerFactionId];
-    const showIntelBadge = Boolean(viewer && viewer.intelProductionUnlocked);
 
     for (let i = 0; i < factions.length; i++) {
       const f = factions[i];
@@ -849,62 +913,61 @@ export class MapRenderer {
       }
 
       const approxScreenRadius = Math.sqrt(f.tileCount / Math.PI) * camera.zoom;
-      if (!f.isPlayer && approxScreenRadius < 12) continue;
+      if (!f.isPlayer && approxScreenRadius < 13) continue;
 
-      const fontSize = Math.round(Math.min(18, Math.max(9, approxScreenRadius * 0.28)));
+      const fontSize = Math.round(Math.min(18, Math.max(9.5, approxScreenRadius * 0.28)));
       const showName = f.isPlayer || approxScreenRadius >= 24;
-
-      // Subtle capital star above the player/major nations
-      if (showName) {
-        const capPt = camera.worldToScreen(f.capitalX + 0.5, f.capitalY + 0.5);
-        this.drawCapitalStar(
-          ctx,
-          capPt.x,
-          capPt.y - fontSize * 1.45,
-          f.isPlayer ? 4.8 : 3.6,
-          f.isPlayer ? '#fde047' : '#e2e8f0'
-        );
-      }
+      const isAlly = Boolean(viewer && viewer.allies.includes(f.id));
+      const isTraitor = engine.tickCount < f.traitorUntilTick;
 
       ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(6, 10, 20, 0.9)';
+      ctx.strokeStyle = '#0f172a';
 
       if (showName) {
-        ctx.font = `${f.isPlayer ? 800 : 700} ${fontSize}px "Chakra Petch", ui-sans-serif, system-ui, sans-serif`;
-        ctx.lineWidth = Math.max(2.6, fontSize * 0.25);
-        ctx.strokeText(f.name, screenPos.x, screenPos.y - fontSize * 0.55);
-        ctx.fillStyle = f.isPlayer ? '#fef08a' : '#f8fafc';
-        ctx.fillText(f.name, screenPos.x, screenPos.y - fontSize * 0.55);
+        const nameY = screenPos.y - fontSize * 0.52;
+        ctx.font = `800 ${fontSize}px "Chakra Petch", ui-sans-serif, system-ui, sans-serif`;
+        ctx.lineWidth = Math.max(3, fontSize * 0.28);
+        ctx.strokeText(f.name, screenPos.x, nameY);
+        ctx.fillStyle = f.isPlayer ? '#fef08a' : '#ffffff';
+        ctx.fillText(f.name, screenPos.x, nameY);
 
-        const troopSize = Math.max(9, fontSize - 1);
+        // Anchor the capital star neatly to the left of the player's name (never floating over water!)
+        if (f.isPlayer) {
+          const tw = ctx.measureText(f.name).width;
+          this.drawCapitalStar(ctx, screenPos.x - tw * 0.5 - 8, nameY, 5, '#fde047');
+        }
+
+        const troopSize = Math.max(9.5, fontSize - 1);
         const troopText = formatTroops(f.troops);
-        ctx.font = `600 ${troopSize}px "JetBrains Mono", ui-monospace, monospace`;
-        ctx.lineWidth = Math.max(2.2, troopSize * 0.22);
-        ctx.strokeText(troopText, screenPos.x, screenPos.y + fontSize * 0.52);
-        ctx.fillStyle = '#e2e8f0';
-        ctx.fillText(troopText, screenPos.x, screenPos.y + fontSize * 0.52);
+        ctx.font = `700 ${troopSize}px "JetBrains Mono", ui-monospace, monospace`;
+        ctx.lineWidth = Math.max(2.6, troopSize * 0.25);
+        ctx.strokeText(troopText, screenPos.x, screenPos.y + fontSize * 0.55);
+        ctx.fillStyle = '#fffbeb';
+        ctx.fillText(troopText, screenPos.x, screenPos.y + fontSize * 0.55);
 
-        if (showIntelBadge && !f.isPlayer) {
-          const dom =
-            f.sliders.air >= f.sliders.ground && f.sliders.air >= f.sliders.aa
-              ? { tag: 'AIR', col: '#38bdf8' }
-              : f.sliders.aa >= f.sliders.ground && f.sliders.aa >= f.sliders.air
-                ? { tag: 'AA', col: '#34d399' }
-                : { tag: 'TER', col: '#fbbf24' };
-          ctx.font = '700 8px "JetBrains Mono", ui-monospace, monospace';
-          ctx.lineWidth = 2.2;
-          ctx.strokeStyle = 'rgba(9,14,26,0.9)';
-          ctx.strokeText(dom.tag, screenPos.x, screenPos.y + fontSize * 1.38);
-          ctx.fillStyle = dom.col;
-          ctx.fillText(dom.tag, screenPos.x, screenPos.y + fontSize * 1.38);
-          ctx.strokeStyle = 'rgba(9, 14, 26, 0.88)';
+        // Crisp Alliance / Traitor pill badges
+        if (isAlly || isTraitor) {
+          const badgeText = isTraitor ? 'TRAÎTRE' : 'ALLIÉ';
+          const badgeColor = isTraitor ? '#ef4444' : '#22c55e';
+          const by = screenPos.y + fontSize * 1.48;
+          ctx.font = '800 8.5px "Inter", ui-sans-serif, sans-serif';
+          const bw = ctx.measureText(badgeText).width + 10;
+          ctx.fillStyle = badgeColor;
+          ctx.beginPath();
+          ctx.roundRect(screenPos.x - bw * 0.5, by - 6, bw, 12, 6);
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = '#0f172a';
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(badgeText, screenPos.x, by + 0.5);
         }
       } else {
         const troopText = formatTroops(f.troops);
-        ctx.font = `700 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
-        ctx.lineWidth = 2.4;
+        ctx.font = `800 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
+        ctx.lineWidth = 2.8;
         ctx.strokeText(troopText, screenPos.x, screenPos.y);
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = '#ffffff';
         ctx.fillText(troopText, screenPos.x, screenPos.y);
       }
     }
