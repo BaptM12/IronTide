@@ -1,4 +1,4 @@
-import type { BuildingTypeId, TerrainId } from '../config/balance';
+import type { BuildingTypeId, MapPresetId, TerrainId } from '../config/balance';
 import type { FrontierHeap } from './FrontierHeap';
 
 export type GamePhase = 'SPAWN' | 'PLAYING' | 'ENDED';
@@ -51,6 +51,54 @@ export interface BuildingEffect {
   colorHex: string;
   createdTick: number;
 }
+
+export interface AirSortieVisual {
+  id: number;
+  attackerId: number;
+  colorHex: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  createdTick: number;
+  durationTicks: number;
+}
+
+export interface AAFlakBurst {
+  x: number;
+  y: number;
+  createdTick: number;
+  durationTicks: number;
+  seed: number;
+}
+
+export type EngineSoundEvent =
+  | 'spawn'
+  | 'attack'
+  | 'naval'
+  | 'build'
+  | 'air_sortie'
+  | 'aa_flak'
+  | 'factory_captured'
+  | 'factory_destroyed'
+  | 'victory'
+  | 'defeat';
+
+export interface MultiplayerPlayerConfig {
+  clientId: string;
+  factionId: number;
+  name: string;
+  colorIndex: number;
+}
+
+export type MultiplayerCommand =
+  | { type: 'ATTACK'; x: number; y: number; ratio: number }
+  | { type: 'BUILD'; buildingType: BuildingTypeId; x: number; y: number }
+  | { type: 'SLIDER'; line: ProductionLine; value: number }
+  | { type: 'LOCK'; line: ProductionLine }
+  | { type: 'TOGGLE_STOCK'; line: ProductionLine }
+  | { type: 'CANCEL_ATTACK'; attackId: number }
+  | { type: 'CANCEL_NAVAL'; navalId: number };
 
 export type ActionFailureReason =
   | 'INVALID_PHASE'
@@ -105,6 +153,12 @@ export interface Faction {
   prodPerSec: StockTriplet;
   netFlowPerSec: StockTriplet;
   useStock: StockToggles;
+  /** Tactical combat modifiers & consumption (Phase 3) */
+  techGroundBonus: number;
+  techAirBonus: number;
+  techAAReduction: number;
+  techAALethalityMultiplier: number;
+  combatConsumed: StockTriplet;
   /** Accumulated coordinate sums for centroid calculation */
   sumX: number;
   sumY: number;
@@ -208,6 +262,8 @@ export interface NavalSummary {
 
 export interface GameSnapshot {
   phase: GamePhase;
+  mapPreset: MapPresetId;
+  isMultiplayer: boolean;
   seed: number;
   tickCount: number;
   elapsedSec: number;
@@ -240,6 +296,7 @@ export interface TileHoverInfo {
 
 export interface EngineResetOptions {
   seed?: number;
+  mapPreset?: MapPresetId;
   botCount?: number;
   playerName?: string;
   playerColorIndex?: number;

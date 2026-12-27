@@ -1,6 +1,7 @@
 import {
   COMBAT,
   NAVAL,
+  TACTICAL_COMBAT,
   TERRAIN_STATS,
   TICK_RATE,
   TROOPS,
@@ -11,7 +12,144 @@ import { FrontierHeap } from './FrontierHeap';
 import type { MapGrid } from './MapGrid';
 import { NavalPathfinder } from './NavalPathfinder';
 import type { Mulberry32 } from './prng';
-import type { ActionResult, ActiveAttack, Faction, NavalTransport } from './types';
+import type {
+  AAFlakBurst,
+  ActionResult,
+  ActiveAttack,
+  AirSortieVisual,
+  EngineSoundEvent,
+  Faction,
+  NavalTransport,
+} from './types';
+
+export interface TacticalCombatModifiers {
+  groundCoverageA: number;
+  airCoverageA: number;
+  aaCoverageA: number;
+  groundCoverageD: number;
+  airCoverageD: number;
+  aaCoverageD: number;
+  groundMultA: number;
+  airMultA: number;
+  attackPowerMult: number;
+  groundMultD: number;
+  airMultD: number;
+  defensePowerMult: number;
+  groundConsumedA: number;
+  airConsumedA: number;
+  aaConsumedA: number;
+  groundConsumedD: number;
+  airConsumedD: number;
+  aaConsumedD: number;
+}
+
+/**
+ * Pure Phase 3 consumable combat triangle formula (SPEC.md §5.2).
+ * - Stock at 0 or toggle OFF => coverage 0 => multiplier strictly 1.0
+ * - AA only activates and consumes when enemy deploys air coverage > 0
+ * - AA reduces enemy air bonus and multiplies enemy air attrition (up to 4x)
+ */
+export function resolveCombatTickModifiers(
+  attacker: Faction,
+  defender: Faction,
+  troopsEngagedOnTick: number,
+  frontSizeInTiles: number
+): TacticalCombatModifiers {
+  const maxEngagedGround = Math.max(
+    TACTICAL_COMBAT.MIN_ENGAGED_EPS,
+    troopsEngagedOnTick * TACTICAL_COMBAT.GROUND_CONSUMPTION_RATE
+  );
+  const maxEngagedAir = Math.max(
+    TACTICAL_COMBAT.MIN_ENGAGED_EPS,
+    frontSizeInTiles * TACTICAL_COMBAT.AIR_ENGAGEMENT_PER_TILE
+  );
+  const maxEngagedAA = Math.max(
+    TACTICAL_COMBAT.MIN_ENGAGED_EPS,
+    frontSizeInTiles * TACTICAL_COMBAT.AA_ENGAGEMENT_PER_TILE
+  );
+
+  // Effective coverages [0..1]
+  const groundCoverageA =
+    attacker.useStock.ground && attacker.stocks.ground > 0
+      ? Math.min(1, attacker.stocks.ground / maxEngagedGround)
+      : 0;
+  const airCoverageA =
+    attacker.useStock.air && attacker.stocks.air > 0
+      ? Math.min(1, attacker.stocks.air / maxEngagedAir)
+      : 0;
+
+  const groundCoverageD =
+    defender.useStock.ground && defender.stocks.ground > 0
+      ? Math.min(1, defender.stocks.ground / maxEngagedGround)
+      : 0;
+  const airCoverageD =
+    defender.useStock.air && defender.stocks.air > 0
+      ? Math.min(1, defender.stocks.air / maxEngagedAir)
+      : 0;
+
+  // AA ONLY activates and consumes when the opponent engages aviation
+  const aaCoverageD =
+    defender.useStock.aa && airCoverageA > 0 && defender.stocks.aa > 0
+      ? Math.min(1, defender.stocks.aa / maxEngagedAA)
+      : 0;
+  const aaCoverageA =
+    attacker.useStock.aa && airCoverageD > 0 && attacker.stocks.aa > 0
+      ? Math.min(1, attacker.stocks.aa / maxEngagedAA)
+      : 0;
+
+  // Multipliers
+  const groundMultA = 1 + groundCoverageA * attacker.techGroundBonus;
+  const effectiveAirBonusA =
+    airCoverageA * attacker.techAirBonus * (1 - aaCoverageD * defender.techAAReduction);
+  const airMultA = 1 + effectiveAirBonusA;
+  const attackPowerMult = groundMultA * airMultA;
+
+  const groundMultD = 1 + groundCoverageD * defender.techGroundBonus;
+  const effectiveAirBonusD =
+    airCoverageD * defender.techAirBonus * (1 - aaCoverageA * attacker.techAAReduction);
+  const airMultD = 1 + effectiveAirBonusD;
+  const defensePowerMult = groundMultD * airMultD;
+
+  // Stock attrition for this tick
+  const groundConsumedA = Math.min(attacker.stocks.ground, groundCoverageA * maxEngagedGround);
+  const airAttritionFactorA = 1 + aaCoverageD * defender.techAALethalityMultiplier;
+  const airConsumedA = Math.min(
+    attacker.stocks.air,
+    airCoverageA * maxEngagedAir * airAttritionFactorA
+  );
+  const aaConsumedD =
+    airCoverageA > 0 ? Math.min(defender.stocks.aa, aaCoverageD * maxEngagedAA) : 0;
+
+  const groundConsumedD = Math.min(defender.stocks.ground, groundCoverageD * maxEngagedGround);
+  const airAttritionFactorD = 1 + aaCoverageA * attacker.techAALethalityMultiplier;
+  const airConsumedD = Math.min(
+    defender.stocks.air,
+    airCoverageD * maxEngagedAir * airAttritionFactorD
+  );
+  const aaConsumedA =
+    airCoverageD > 0 ? Math.min(attacker.stocks.aa, aaCoverageA * maxEngagedAA) : 0;
+
+  return {
+    groundCoverageA,
+    airCoverageA,
+    aaCoverageA,
+    groundCoverageD,
+    airCoverageD,
+    aaCoverageD,
+    groundMultA,
+    airMultA,
+    attackPowerMult,
+    groundMultD,
+    airMultD,
+    defensePowerMult,
+    groundConsumedA,
+    airConsumedA,
+    aaConsumedA,
+    groundConsumedD,
+    airConsumedD,
+    aaConsumedD,
+  };
+}
 
 /**
  * Smooth deterministic spatial wave used to give organic, rounded borders instead of flat diamonds.
@@ -53,7 +191,6 @@ export function computeLogisticGrowth(troops: number, maxTroops: number, dtSec: 
   const shape = ((r ** 0.9) * ((1 - r) ** 1.1)) / TROOPS.LOGISTIC_PEAK_NORM;
   const effectiveShape = Math.max(TROOPS.MIN_REGEN_RATIO, shape);
 
-  // Near cap, taper smoothly to 0
   const capFade = r > 0.92 ? (1 - r) / 0.08 : 1;
   const growthPerSec =
     (TROOPS.BASE_REGEN_PER_SEC + maxTroops * TROOPS.REGEN_PEAK_RATE_PER_SEC) *
@@ -64,27 +201,30 @@ export function computeLogisticGrowth(troops: number, maxTroops: number, dtSec: 
 }
 
 /**
- * Handles active land offensives (terrain-weighted BFS/min-heap propagation)
- * and amphibious naval transports.
+ * Handles active land offensives (terrain-weighted min-heap propagation + Phase 3 tactical triangle),
+ * amphibious naval transports, and front-line visual effects (air sorties, AA flak bursts).
  */
 export class CombatSystem {
   readonly activeAttacks: ActiveAttack[] = [];
   readonly navalTransports: NavalTransport[] = [];
+  readonly airSorties: AirSortieVisual[] = [];
+  readonly aaFlakBursts: AAFlakBurst[] = [];
+
   private readonly pathfinder = new NavalPathfinder();
   private nextAttackId = 1;
   private nextNavalId = 1;
+  private nextSortieId = 1;
 
   reset(): void {
     this.activeAttacks.length = 0;
     this.navalTransports.length = 0;
+    this.airSorties.length = 0;
+    this.aaFlakBursts.length = 0;
     this.nextAttackId = 1;
     this.nextNavalId = 1;
+    this.nextSortieId = 1;
   }
 
-  /**
-   * Computes shared border cells (belonging to `targetId` and adjacent to `attackerId`)
-   * and pushes them into `heap`. Returns how many frontier cells were seeded.
-   */
   seedFrontier(
     grid: MapGrid,
     attacker: Faction,
@@ -149,7 +289,6 @@ export class CombatSystem {
     return seeded;
   }
 
-  /** Checks if attacker has at least one land border cell adjacent to targetId. */
   hasSharedBorder(
     grid: MapGrid,
     attacker: Faction,
@@ -203,7 +342,7 @@ export class CombatSystem {
     tickNumber: number,
     clickX?: number,
     clickY?: number
-  ): ActionResult {
+  ): ActionResult & { isNaval?: boolean } {
     if (!attacker.alive || attacker.tileCount <= 0) {
       return { ok: false, reason: 'FACTION_DEAD' };
     }
@@ -222,7 +361,6 @@ export class CombatSystem {
       return { ok: false, reason: 'FACTION_DEAD' };
     }
 
-    // Check if an active land attack already exists against this target
     const existing = this.activeAttacks.find(
       (a) => a.attackerId === attacker.id && a.targetId === targetId
     );
@@ -231,10 +369,9 @@ export class CombatSystem {
       existing.remainingTroops += committed;
       existing.initialTroops += committed;
       this.seedFrontier(grid, attacker, targetId, targetFaction, existing.heap, clickX, clickY);
-      return { ok: true };
+      return { ok: true, isNaval: false };
     }
 
-    // Try land border attack first
     const heap = new FrontierHeap(grid.size, 512);
     const seeded = this.seedFrontier(grid, attacker, targetId, targetFaction, heap, clickX, clickY);
 
@@ -253,10 +390,9 @@ export class CombatSystem {
         isNavalBridgehead: false,
         createdTick: tickNumber,
       });
-      return { ok: true };
+      return { ok: true, isNaval: false };
     }
 
-    // Fallback: attempt amphibious naval invasion if we have a target coordinate
     if (clickX !== undefined && clickY !== undefined) {
       if (attacker.coastalCount <= 0) {
         return { ok: false, reason: 'NO_COAST' };
@@ -318,7 +454,7 @@ export class CombatSystem {
         targetLandX: targetCoast.x,
         targetLandY: targetCoast.y,
       });
-      return { ok: true };
+      return { ok: true, isNaval: true };
     }
 
     return { ok: false, reason: 'NO_BORDER' };
@@ -359,12 +495,25 @@ export class CombatSystem {
     factions: Faction[],
     factionsById: readonly (Faction | undefined)[],
     tickNumber: number,
-    rng: Mulberry32
+    rng: Mulberry32,
+    onSoundEvent?: (ev: EngineSoundEvent) => void,
+    localPlayerId = 1
   ): void {
     this.tickNavalTransports(grid, factionsById, tickNumber);
-    this.tickLandAttacks(grid, factionsById, tickNumber, rng);
+    this.tickLandAttacks(grid, factionsById, tickNumber, rng, onSoundEvent, localPlayerId);
 
-    // Eliminate factions with 0 tiles and cancel their active operations
+    // Expire visual combat effects
+    for (let i = this.airSorties.length - 1; i >= 0; i--) {
+      if (tickNumber - this.airSorties[i].createdTick > this.airSorties[i].durationTicks) {
+        this.airSorties.splice(i, 1);
+      }
+    }
+    for (let i = this.aaFlakBursts.length - 1; i >= 0; i--) {
+      if (tickNumber - this.aaFlakBursts[i].createdTick > this.aaFlakBursts[i].durationTicks) {
+        this.aaFlakBursts.splice(i, 1);
+      }
+    }
+
     for (let i = 0; i < factions.length; i++) {
       const f = factions[i];
       if (f.alive && f.tileCount <= 0) {
@@ -459,7 +608,6 @@ export class CombatSystem {
 
     const currentOwner = grid.owner[landIdx];
     if (currentOwner === attacker.id) {
-      // Friendly shore already captured — refund troops
       attacker.troops = Math.min(attacker.maxTroops, attacker.troops + tr.troops);
       return;
     }
@@ -487,7 +635,6 @@ export class CombatSystem {
     }
 
     if (tr.troops < tileCost) {
-      // Landing repelled
       if (defender && defender.alive) {
         defender.troops = Math.max(0, defender.troops - tr.troops * 0.6);
       }
@@ -500,7 +647,6 @@ export class CombatSystem {
     }
     grid.setOwner(landIdx, attacker.id, factionsById);
 
-    // Seed beachhead offensive against the landed owner
     const targetId = currentOwner;
     const existing = this.activeAttacks.find(
       (a) => a.attackerId === attacker.id && a.targetId === targetId
@@ -538,11 +684,16 @@ export class CombatSystem {
     grid: MapGrid,
     factionsById: readonly (Faction | undefined)[],
     tickNumber: number,
-    rng: Mulberry32
+    rng: Mulberry32,
+    onSoundEvent?: (ev: EngineSoundEvent) => void,
+    localPlayerId = 1
   ): void {
     const w = grid.width;
     const owner = grid.owner;
     const terrain = grid.terrain;
+
+    let emittedAirSound = false;
+    let emittedFlakSound = false;
 
     for (let i = this.activeAttacks.length - 1; i >= 0; i--) {
       const attack = this.activeAttacks[i];
@@ -555,7 +706,6 @@ export class CombatSystem {
       const targetId = attack.targetId;
       const defender = targetId !== 0 ? factionsById[targetId] : undefined;
       if (targetId !== 0 && (!defender || !defender.alive)) {
-        // Target eliminated — refund leftover troops
         attacker.troops = Math.min(attacker.maxTroops, attacker.troops + attack.remainingTroops);
         this.activeAttacks.splice(i, 1);
         continue;
@@ -566,15 +716,80 @@ export class CombatSystem {
         ? Math.min(COMBAT.MAX_WORK_PER_TICK_NEUTRAL, Math.max(12, attack.remainingTroops * 0.22))
         : Math.min(COMBAT.MAX_WORK_PER_TICK_ENEMY, Math.max(8, attack.remainingTroops * 0.14));
 
-      let workSpent = 0;
-      let cellsCaptured = 0;
-      let outOfTroops = false;
-
-      // Keep track of heap exhaustion
       if (attack.heap.size === 0 && tickNumber - attack.lastRescanTick >= COMBAT.RESCAN_INTERVAL_TICKS) {
         attack.lastRescanTick = tickNumber;
         this.seedFrontier(grid, attacker, targetId, defender, attack.heap);
       }
+
+      // Phase 3: Compute tactical equipment multipliers & consume stocks on faction-vs-faction combat
+      let attackMult = 1.0;
+      let defenseMult = 1.0;
+      if (!isNeutral && defender && attack.heap.size > 0) {
+        const frontSize = Math.max(2, Math.min(40, Math.round(attack.heap.size * 0.25)));
+        const troopsEngaged = Math.min(attack.remainingTroops, maxWork);
+        const mods = resolveCombatTickModifiers(attacker, defender, troopsEngaged, frontSize);
+
+        attacker.stocks.ground = Math.max(0, attacker.stocks.ground - mods.groundConsumedA);
+        attacker.stocks.air = Math.max(0, attacker.stocks.air - mods.airConsumedA);
+        attacker.stocks.aa = Math.max(0, attacker.stocks.aa - mods.aaConsumedA);
+        attacker.combatConsumed.ground += mods.groundConsumedA;
+        attacker.combatConsumed.air += mods.airConsumedA;
+        attacker.combatConsumed.aa += mods.aaConsumedA;
+
+        defender.stocks.ground = Math.max(0, defender.stocks.ground - mods.groundConsumedD);
+        defender.stocks.air = Math.max(0, defender.stocks.air - mods.airConsumedD);
+        defender.stocks.aa = Math.max(0, defender.stocks.aa - mods.aaConsumedD);
+        defender.combatConsumed.ground += mods.groundConsumedD;
+        defender.combatConsumed.air += mods.airConsumedD;
+        defender.combatConsumed.aa += mods.aaConsumedD;
+
+        attackMult = mods.attackPowerMult;
+        defenseMult = mods.defensePowerMult;
+
+        const involvesPlayer = attacker.id === localPlayerId || defender.id === localPlayerId;
+
+        // Visual air sortie planes flying over the contested front
+        if (mods.airCoverageA > 0.05 && tickNumber % 3 === 0 && this.airSorties.length < 36) {
+          this.spawnAirSortie(attacker, defender, attack.lastFrontX, attack.lastFrontY, tickNumber, rng);
+          if (involvesPlayer && !emittedAirSound && onSoundEvent) {
+            emittedAirSound = true;
+            onSoundEvent('air_sortie');
+          }
+        }
+        if (mods.airCoverageD > 0.05 && tickNumber % 4 === 0 && this.airSorties.length < 36) {
+          this.spawnAirSortie(defender, attacker, attack.lastFrontX, attack.lastFrontY, tickNumber, rng);
+        }
+
+        // Visual AA flak bursts interrupting aircraft over the frontline
+        if (
+          (mods.aaCoverageD > 0.05 || mods.aaCoverageA > 0.05) &&
+          this.aaFlakBursts.length < 48
+        ) {
+          const burstCount = tickNumber % 2 === 0 ? 2 : 1;
+          for (let b = 0; b < burstCount; b++) {
+            this.aaFlakBursts.push({
+              x: attack.lastFrontX + rng.range(-10, 10),
+              y: attack.lastFrontY + rng.range(-10, 10),
+              createdTick: tickNumber,
+              durationTicks: TACTICAL_COMBAT.AA_FLAK_TTL_TICKS,
+              seed: rng.next(),
+            });
+          }
+          if (involvesPlayer && !emittedFlakSound && onSoundEvent) {
+            emittedFlakSound = true;
+            onSoundEvent('aa_flak');
+          }
+        }
+      }
+
+      // Higher attackMult lowers attacker cost per tile and increases defender losses;
+      // higher defenseMult does the opposite.
+      const costFactor = defenseMult / Math.max(0.25, attackMult);
+      const lossFactor = attackMult / Math.max(0.25, defenseMult);
+
+      let workSpent = 0;
+      let cellsCaptured = 0;
+      let outOfTroops = false;
 
       while (
         workSpent < maxWork &&
@@ -585,7 +800,6 @@ export class CombatSystem {
         const basePrio = attack.heap.lastPoppedPriority;
 
         if (terrain[cellIdx] === TerrainType.WATER || owner[cellIdx] !== targetId) continue;
-        // Must still border attacker
         if (!grid.hasNeighborOwner(cellIdx, attacker.id)) continue;
 
         const tStats = TERRAIN_STATS[terrain[cellIdx] as TerrainId];
@@ -602,10 +816,10 @@ export class CombatSystem {
               (defender.troops / Math.max(1, defender.tileCount)) * COMBAT.ENEMY_DENSITY_SCALE
             )
           );
-          tileCost = (COMBAT.BASE_ENEMY_TILE_COST + defDensity) * tStats.defenseMult;
+          tileCost = (COMBAT.BASE_ENEMY_TILE_COST + defDensity) * tStats.defenseMult * costFactor;
           defenderLoss = Math.min(
             defender.troops,
-            (defDensity * COMBAT.DEFENDER_LOSS_RATIO) / tStats.defenseMult
+            ((defDensity * COMBAT.DEFENDER_LOSS_RATIO) / tStats.defenseMult) * lossFactor
           );
         } else {
           break;
@@ -650,7 +864,6 @@ export class CombatSystem {
         }
         this.activeAttacks.splice(i, 1);
       } else if (attack.heap.size === 0 && tickNumber - attack.lastRescanTick >= COMBAT.RESCAN_INTERVAL_TICKS) {
-        // Rescan once more to confirm border is truly exhausted
         attack.lastRescanTick = tickNumber;
         const found = this.seedFrontier(grid, attacker, targetId, defender, attack.heap);
         if (found === 0) {
@@ -659,6 +872,38 @@ export class CombatSystem {
         }
       }
     }
+  }
+
+  private spawnAirSortie(
+    ownerFaction: Faction,
+    enemyFaction: Faction,
+    frontX: number,
+    frontY: number,
+    tickNumber: number,
+    rng: Mulberry32
+  ): void {
+    const dx = enemyFaction.labelX - ownerFaction.labelX;
+    const dy = enemyFaction.labelY - ownerFaction.labelY;
+    const len = Math.max(1, Math.hypot(dx, dy));
+    const ux = dx / len;
+    const uy = dy / len;
+    const px = -uy;
+    const py = ux;
+
+    const lateral = rng.range(-12, 12);
+    const span = rng.range(18, 28);
+
+    this.airSorties.push({
+      id: this.nextSortieId++,
+      attackerId: ownerFaction.id,
+      colorHex: ownerFaction.color.hex,
+      fromX: frontX - ux * span + px * lateral,
+      fromY: frontY - uy * span + py * lateral,
+      toX: frontX + ux * span + px * lateral,
+      toY: frontY + uy * span + py * lateral,
+      createdTick: tickNumber,
+      durationTicks: TACTICAL_COMBAT.AIR_SORTIE_TTL_TICKS,
+    });
   }
 
   private pushNeighbors(

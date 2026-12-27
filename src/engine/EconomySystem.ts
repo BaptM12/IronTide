@@ -1,6 +1,7 @@
 import {
   BuildingType,
   ECONOMY,
+  TACTICAL_COMBAT,
   TerrainType,
   type BuildingTypeId,
 } from '../config/balance';
@@ -187,6 +188,11 @@ export class EconomySystem {
     faction.prodPerSec = { ground: 0, air: 0, aa: 0 };
     faction.netFlowPerSec = { ground: 0, air: 0, aa: 0 };
     faction.useStock = { ground: true, air: true, aa: true };
+    faction.techGroundBonus = TACTICAL_COMBAT.BASE_GROUND_BONUS;
+    faction.techAirBonus = TACTICAL_COMBAT.BASE_AIR_BONUS;
+    faction.techAAReduction = TACTICAL_COMBAT.BASE_AA_REDUCTION;
+    faction.techAALethalityMultiplier = TACTICAL_COMBAT.BASE_AA_LETHALITY_MULT;
+    faction.combatConsumed = { ground: 0, air: 0, aa: 0 };
   }
 
   recomputeCaps(faction: Faction): void {
@@ -408,7 +414,7 @@ export class EconomySystem {
         }
       }
 
-      // 4. Stock production (clamped at stockCap)
+      // 4. Stock production (clamped at stockCap) & real-time net flow including combat consumption
       const baseProdRate = f.milCapacity * ECONOMY.PROD_PER_CAPACITY_PER_SEC;
       for (let l = 0; l < LINES.length; l++) {
         const k = LINES[l];
@@ -417,8 +423,11 @@ export class EconomySystem {
 
         const prev = f.stocks[k];
         const next = Math.min(f.stockCap, prev + potentialPerSec * dtSec);
+        const gained = next - prev;
+        const consumed = f.combatConsumed[k];
         f.stocks[k] = next;
-        f.netFlowPerSec[k] = dtSec > 0 ? (next - prev) / dtSec : 0;
+        f.netFlowPerSec[k] = dtSec > 0 ? (gained - consumed) / dtSec : 0;
+        f.combatConsumed[k] = 0;
       }
     }
 

@@ -9,6 +9,53 @@ export const COARSE_HEIGHT = Math.floor(MAP_HEIGHT / COARSE_SCALE);
 export const TICK_RATE = 10;
 export const TICK_MS = 1000 / TICK_RATE;
 
+export type MapPresetId =
+  | 'continents'
+  | 'pangaea'
+  | 'archipelago'
+  | 'twin_worlds'
+  | 'inland_sea';
+
+export interface MapPresetMeta {
+  readonly id: MapPresetId;
+  readonly label: string;
+  readonly subtitle: string;
+  readonly badge: string;
+}
+
+export const MAP_PRESETS: readonly MapPresetMeta[] = [
+  {
+    id: 'continents',
+    label: 'Continents',
+    subtitle: '3 à 5 masses équilibrées et détroits stratégiques',
+    badge: 'Équilibré',
+  },
+  {
+    id: 'pangaea',
+    label: 'Pangée',
+    subtitle: 'Supercontinent massif idéal pour la guerre blindée',
+    badge: 'Terrestre',
+  },
+  {
+    id: 'archipelago',
+    label: 'Archipel',
+    subtitle: 'Nombreuses îles et mers ouvertes pour les débarquements',
+    badge: 'Naval',
+  },
+  {
+    id: 'twin_worlds',
+    label: 'Deux Mondes',
+    subtitle: 'Deux blocs rivaux séparés par un chenal océanique',
+    badge: 'Duel',
+  },
+  {
+    id: 'inland_sea',
+    label: 'Mer Intérieure',
+    subtitle: 'Anneau continental autour d’une mer centrale contestée',
+    badge: 'Tactique',
+  },
+];
+
 export const TerrainType = {
   WATER: 0,
   PLAINS: 1,
@@ -107,6 +154,26 @@ export const ECONOMY = {
   EFFECT_DURATION_TICKS: 15,
 } as const;
 
+export const TACTICAL_COMBAT = {
+  /** Ground equipment consumed per engaged troop on a combat tick */
+  GROUND_CONSUMPTION_RATE: 0.22,
+  /** Air stock engaged per active frontline tile on a combat tick */
+  AIR_ENGAGEMENT_PER_TILE: 0.35,
+  /** AA stock engaged per active frontline tile when enemy deploys air */
+  AA_ENGAGEMENT_PER_TILE: 0.35,
+  /** +40% attack/defense power bonus at 100% ground coverage */
+  BASE_GROUND_BONUS: 0.4,
+  /** +80% combat power bonus at 100% uncontested air coverage */
+  BASE_AIR_BONUS: 0.8,
+  /** AA reduces enemy air bonus by up to 75% at 100% AA coverage */
+  BASE_AA_REDUCTION: 0.75,
+  /** Additional air attrition multiplier under full AA (total = 1 + 3.0 = 4.0x) */
+  BASE_AA_LETHALITY_MULT: 3.0,
+  MIN_ENGAGED_EPS: 0.001,
+  AIR_SORTIE_TTL_TICKS: 14,
+  AA_FLAK_TTL_TICKS: 8,
+} as const;
+
 export const COMBAT = {
   NEUTRAL_CAPTURE_COST: 3.2,
   BASE_ENEMY_TILE_COST: 2.0,
@@ -140,7 +207,7 @@ export const NAVAL = {
 
 export const AI = {
   DEFAULT_BOT_COUNT: 15,
-  MIN_BOT_COUNT: 10,
+  MIN_BOT_COUNT: 0,
   MAX_BOT_COUNT: 20,
   DECISION_INTERVAL_MIN_TICKS: 15,
   DECISION_INTERVAL_MAX_TICKS: 28,
@@ -162,12 +229,12 @@ export interface NationColor {
 }
 
 export const NATION_COLORS: readonly NationColor[] = [
-  { name: 'Bleu Cobalt', r: 56, g: 130, b: 246, hex: '#3882f6' },
+  { name: 'Bleu Acier', r: 56, g: 130, b: 246, hex: '#3882f6' },
   { name: 'Rouge Cramoisi', r: 220, g: 64, b: 64, hex: '#dc4040' },
   { name: 'Vert Émeraude', r: 34, g: 175, b: 102, hex: '#22af66' },
-  { name: 'Or Impérial', r: 230, g: 178, b: 36, hex: '#e6b224' },
+  { name: 'Laiton Impérial', r: 228, g: 176, b: 48, hex: '#e4b030' },
   { name: 'Violet Royal', r: 147, g: 92, b: 235, hex: '#935ceb' },
-  { name: 'Orange Cuivre', r: 238, g: 120, b: 42, hex: '#ee782a' },
+  { name: 'Cuivre Ardent', r: 238, g: 120, b: 42, hex: '#ee782a' },
   { name: 'Cyan Boréal', r: 28, g: 185, b: 208, hex: '#1cb9d0' },
   { name: 'Rose Magenta', r: 220, g: 72, b: 156, hex: '#dc489c' },
   { name: 'Vert Olive', r: 134, g: 162, b: 58, hex: '#86a23a' },

@@ -1,17 +1,17 @@
-import { AI, NATION_COLORS } from '../config/balance';
+import type { AudioSettings } from '../audio/SoundEngine';
+import { MAP_PRESETS } from '../config/balance';
 import type { GameSnapshot, ProductionLine } from '../engine/types';
 import { formatTroops } from '../renderer/colors';
+import { AudioControls } from './AudioControls';
+import { IronTideLogo } from './IronTideLogo';
 
 interface TopBarProps {
   snapshot: GameSnapshot;
   fps: number;
-  playerName: string;
-  playerColorIndex: number;
-  botCount: number;
-  onChangePlayerName: (name: string) => void;
-  onChangeColor: (idx: number) => void;
-  onChangeBotCount: (count: number) => void;
+  audioSettings: AudioSettings;
+  onAudioChange: (patch: Partial<AudioSettings>) => void;
   onNewMap: () => void;
+  onGoHome: () => void;
   onRestart: () => void;
   onToggleStockUse: (line: ProductionLine) => void;
 }
@@ -35,21 +35,21 @@ const STOCK_LINES: readonly StockMeta[] = [
   {
     key: 'ground',
     shortLabel: 'TER',
-    title: 'Stock Matériel Terrestre',
+    title: 'Stock Matériel Terrestre (+40% puissance)',
     barClass: 'from-amber-500 to-orange-400',
     accentClass: 'text-amber-300',
   },
   {
     key: 'air',
     shortLabel: 'AIR',
-    title: 'Stock Aviation',
+    title: 'Stock Aviation (+80% puissance, contré par AA)',
     barClass: 'from-sky-500 to-cyan-300',
     accentClass: 'text-sky-300',
   },
   {
     key: 'aa',
     shortLabel: 'AA',
-    title: 'Stock Anti-Aérien',
+    title: 'Stock Anti-Aérien (actif uniquement contre Aviation)',
     barClass: 'from-emerald-500 to-teal-300',
     accentClass: 'text-emerald-300',
   },
@@ -58,87 +58,42 @@ const STOCK_LINES: readonly StockMeta[] = [
 export function TopBar({
   snapshot,
   fps,
-  playerName,
-  playerColorIndex,
-  botCount,
-  onChangePlayerName,
-  onChangeColor,
-  onChangeBotCount,
+  audioSettings,
+  onAudioChange,
   onNewMap,
+  onGoHome,
   onRestart,
   onToggleStockUse,
 }: TopBarProps) {
+  const mapLabel =
+    MAP_PRESETS.find((m) => m.id === snapshot.mapPreset)?.label ?? snapshot.mapPreset;
+
   if (snapshot.phase === 'SPAWN') {
     return (
       <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-col items-center gap-2 p-3">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl border border-slate-700/80 bg-slate-900/90 px-4 py-2.5 shadow-2xl backdrop-blur-md">
-          <div className="flex items-center gap-2 pr-2 border-r border-slate-700/80">
-            <span className="inline-block h-2.5 w-2.5 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]" />
-            <span className="text-sm font-black tracking-wider text-slate-100">
-              IRONTIDE
-            </span>
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
-              Phase 2
-            </span>
-          </div>
-
-          <label className="flex items-center gap-1.5 text-xs text-slate-300">
-            <span>Nation</span>
-            <input
-              type="text"
-              maxLength={18}
-              value={playerName}
-              onChange={(e) => onChangePlayerName(e.target.value)}
-              className="w-28 rounded-md border border-slate-600 bg-slate-800 px-2 py-1 text-xs font-medium text-slate-100 outline-none focus:border-sky-400"
-            />
-          </label>
-
-          <div className="flex items-center gap-1">
-            {NATION_COLORS.slice(0, 8).map((c, idx) => (
-              <button
-                key={c.hex}
-                type="button"
-                title={c.name}
-                onClick={() => onChangeColor(idx)}
-                className={`h-5 w-5 rounded-full transition-transform cursor-pointer ${
-                  idx === playerColorIndex
-                    ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-slate-900'
-                    : 'opacity-80 hover:opacity-100'
-                }`}
-                style={{ backgroundColor: c.hex }}
-              />
-            ))}
-          </div>
-
-          <label className="flex items-center gap-1.5 text-xs text-slate-300">
-            <span>IA</span>
-            <input
-              type="range"
-              min={AI.MIN_BOT_COUNT}
-              max={AI.MAX_BOT_COUNT}
-              value={botCount}
-              onChange={(e) => onChangeBotCount(Number(e.target.value))}
-              className="tactical-slider w-16"
-            />
-            <span className="w-5 text-right font-mono font-semibold text-slate-100">
-              {botCount}
-            </span>
-          </label>
-
+        <div className="it-panel pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl px-4 py-2">
+          <IronTideLogo size="sm" />
+          <div className="h-4 w-px bg-slate-700" />
+          <span className="text-xs font-semibold text-slate-200">{mapLabel}</span>
+          <span className="font-mono text-[11px] text-slate-400">#{snapshot.seed}</span>
           <button
             type="button"
             onClick={onNewMap}
-            className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-100 transition hover:border-sky-400 hover:bg-slate-700 cursor-pointer"
+            className="rounded-lg border border-slate-600 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-100 hover:border-[#e7b94f] cursor-pointer"
           >
-            Nouvelle carte
+            Autre graine
           </button>
-
-          <span className="text-[11px] font-mono text-slate-400">
-            #{snapshot.seed}
-          </span>
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="rounded-lg border border-slate-600 bg-slate-800/80 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+          >
+            Menu
+          </button>
+          <AudioControls settings={audioSettings} onChange={onAudioChange} />
         </div>
 
-        <div className="rounded-full border border-emerald-500/40 bg-emerald-950/85 px-4 py-1 text-xs font-medium text-emerald-200 shadow-lg backdrop-blur-sm">
+        <div className="rounded-full border border-emerald-500/50 bg-emerald-950/90 px-4 py-1 text-xs font-medium text-emerald-200 shadow-lg backdrop-blur-sm">
           Cliquez sur une zone terrestre de la carte pour établir votre capitale
         </div>
       </header>
@@ -151,7 +106,7 @@ export function TopBar({
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2.5">
-      <div className="pointer-events-auto flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 shadow-xl backdrop-blur-md">
+      <div className="it-panel pointer-events-auto flex flex-wrap items-center gap-2.5 rounded-xl px-3 py-1.5">
         {pf && (
           <>
             {/* Nation badge */}
@@ -161,7 +116,14 @@ export function TopBar({
                 style={{ backgroundColor: pf.colorHex }}
               />
               <div className="leading-tight">
-                <div className="text-xs font-bold text-slate-100">{pf.name}</div>
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                  <span>{pf.name}</span>
+                  {snapshot.isMultiplayer && (
+                    <span className="rounded bg-sky-500/20 px-1 py-0 text-[9px] font-bold text-sky-300">
+                      MP
+                    </span>
+                  )}
+                </div>
                 <div className="text-[10px] font-mono text-slate-400">
                   #{pf.rank} · {(pf.landShare * 100).toFixed(1)}%
                 </div>
@@ -186,7 +148,7 @@ export function TopBar({
                   style={{ width: `${fillPct}%` }}
                 />
                 <div
-                  className="absolute inset-y-0 w-0.5 bg-amber-300/90"
+                  className="absolute inset-y-0 w-0.5 bg-[#e7b94f]/90"
                   style={{ left: '45%' }}
                   title="Zone de régénération optimale (~45%)"
                 />
@@ -200,10 +162,10 @@ export function TopBar({
           <>
             <div className="flex flex-col leading-tight pr-2.5 border-r border-slate-700/80 min-w-[78px]">
               <div className="flex items-baseline gap-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#e7b94f]">
                   Or
                 </span>
-                <span className="ml-auto font-mono text-xs font-bold text-amber-200">
+                <span className="ml-auto font-mono text-xs font-bold text-amber-100">
                   {econ.gold}
                 </span>
               </div>
@@ -212,37 +174,38 @@ export function TopBar({
               </div>
             </div>
 
-            {/* 3 Stockpile widgets with real-time net flow & On/Off toggles */}
+            {/* 3 Stockpile widgets with real-time net flow & red attrition pulse */}
             <div className="flex items-center gap-2">
               {STOCK_LINES.map((meta) => {
                 const stock = econ.stocks[meta.key];
                 const cap = Math.max(1, econ.stockCap);
                 const pct = Math.min(100, (stock / cap) * 100);
                 const flow = econ.netFlowPerSec[meta.key];
-                const isFull = stock >= econ.stockCap - 0.05;
+                const isFull = stock >= econ.stockCap - 0.05 && flow >= -0.05;
+                const isDraining = flow < -0.1;
                 const enabled = econ.useStock[meta.key];
 
-                const flowLabel =
-                  flow < -0.05
-                    ? `${flow.toFixed(1)}/s`
-                    : isFull
-                      ? 'MAX'
-                      : `+${flow.toFixed(1)}/s`;
-                const flowColor =
-                  flow < -0.05
-                    ? 'text-rose-400'
-                    : isFull
-                      ? 'text-slate-400'
-                      : 'text-emerald-400';
+                const flowLabel = isDraining
+                  ? `${flow.toFixed(1)}/s`
+                  : isFull
+                    ? 'MAX'
+                    : `+${Math.max(0, flow).toFixed(1)}/s`;
+                const flowColor = isDraining
+                  ? 'text-rose-400 font-bold'
+                  : isFull
+                    ? 'text-slate-400'
+                    : 'text-emerald-400';
 
                 return (
                   <div
                     key={meta.key}
                     title={`${meta.title} (${Math.floor(stock)} / ${cap})`}
-                    className={`flex flex-col gap-0.5 rounded-lg border px-2 py-1 min-w-[106px] transition ${
-                      enabled
-                        ? 'border-slate-700/80 bg-slate-800/70'
-                        : 'border-slate-700/50 bg-slate-900/60 opacity-65'
+                    className={`flex flex-col gap-0.5 rounded-lg border px-2 py-1 min-w-[110px] transition ${
+                      isDraining
+                        ? 'stock-alert-pulse bg-rose-950/55 border-rose-500/80'
+                        : enabled
+                          ? 'border-slate-700/80 bg-slate-800/70'
+                          : 'border-slate-700/50 bg-slate-900/60 opacity-65'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[10px]">
@@ -285,22 +248,31 @@ export function TopBar({
       </div>
 
       {/* Right utility pill */}
-      <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 shadow-xl backdrop-blur-md">
-        <div className="text-right leading-tight">
+      <div className="it-panel pointer-events-auto flex items-center gap-2 rounded-xl px-2.5 py-1.5">
+        <div className="text-right leading-tight pr-1">
           <div className="font-mono text-xs font-bold text-slate-100">
             {formatClock(snapshot.elapsedSec)}
           </div>
-          <div className="font-mono text-[10px] text-slate-400">
-            {fps} FPS
-          </div>
+          <div className="font-mono text-[10px] text-slate-400">{fps} FPS</div>
         </div>
+        <AudioControls settings={audioSettings} onChange={onAudioChange} />
         <button
           type="button"
-          onClick={onRestart}
-          className="rounded-lg border border-slate-600 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:border-sky-400 hover:bg-slate-700 cursor-pointer"
+          onClick={onGoHome}
+          className="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-[#e7b94f] cursor-pointer"
+          title="Retour à l'écran d'accueil"
         >
-          Nouvelle partie
+          Menu
         </button>
+        {!snapshot.isMultiplayer && (
+          <button
+            type="button"
+            onClick={onRestart}
+            className="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-[#e7b94f] cursor-pointer"
+          >
+            Rejouer
+          </button>
+        )}
       </div>
     </header>
   );

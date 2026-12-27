@@ -125,7 +125,7 @@ export function BottomPanel({
         {/* Tile Hover Inspector (Bottom Left) */}
         <div className="min-w-[175px] shrink-0">
           {hoverTile && (
-            <div className="rounded-xl border border-slate-700/80 bg-slate-900/88 px-3 py-2 text-[11px] shadow-xl backdrop-blur-md">
+            <div className="it-panel rounded-xl px-3 py-2 text-[11px]">
               <div className="flex items-center justify-between gap-3">
                 <span className="font-semibold text-slate-100">{hoverTile.terrainLabel}</span>
                 <span className="font-mono text-[10px] text-slate-400">
@@ -161,7 +161,7 @@ export function BottomPanel({
 
         {/* Center Command Bar: Attack + Production Sliders + Factory Build */}
         {snapshot.phase === 'PLAYING' && econ && (
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-xl border border-slate-700/80 bg-slate-900/92 px-3.5 py-2 shadow-2xl backdrop-blur-md">
+          <div className="it-panel pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-xl px-3.5 py-2">
             {/* Attack ratio block */}
             <div className="flex flex-col gap-1 pr-3 border-r border-slate-700/80">
               <div className="flex items-center justify-between gap-2 text-[10px]">
@@ -236,13 +236,20 @@ export function BottomPanel({
                           ? 'Déverrouiller cette ligne'
                           : 'Verrouiller cette ligne (cadenas)'
                       }
-                      className={`h-4 w-4 shrink-0 rounded flex items-center justify-center text-[9px] transition cursor-pointer ${
+                      className={`h-4 w-4 shrink-0 rounded flex items-center justify-center transition cursor-pointer ${
                         locked
-                          ? 'bg-amber-500/30 text-amber-200 ring-1 ring-amber-400/60'
-                          : 'bg-slate-800 text-slate-500 hover:text-slate-200'
+                          ? 'bg-amber-500/30 text-amber-200 ring-1 ring-amber-400/70'
+                          : 'bg-slate-800/90 text-slate-400 ring-1 ring-slate-700 hover:text-slate-100'
                       }`}
                     >
-                      {locked ? 'L' : '·'}
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+                        <rect x="4" y="11" width="16" height="10" rx="2" />
+                        {locked ? (
+                          <path d="M8 11V7a4 4 0 018 0v4" />
+                        ) : (
+                          <path d="M8 11V7a4 4 0 017.5-1.9" />
+                        )}
+                      </svg>
                     </button>
                     <span className={`w-12 shrink-0 font-semibold ${line.accent}`}>
                       {line.label}

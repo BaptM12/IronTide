@@ -1,4 +1,13 @@
-import { AI, AI_NATION_NAMES, BuildingType, ECONOMY, NATION_COLORS, TROOPS, TerrainType } from '../config/balance';
+import {
+  AI,
+  AI_NATION_NAMES,
+  BuildingType,
+  ECONOMY,
+  NATION_COLORS,
+  TACTICAL_COMBAT,
+  TROOPS,
+  TerrainType,
+} from '../config/balance';
 import type { CombatSystem } from './CombatSystem';
 import { computeFactoryCost, type EconomySystem } from './EconomySystem';
 import type { MapGrid } from './MapGrid';
@@ -117,6 +126,11 @@ export class AIController {
         prodPerSec: { ground: 0, air: 0, aa: 0 },
         netFlowPerSec: { ground: 0, air: 0, aa: 0 },
         useStock: { ground: true, air: true, aa: true },
+        techGroundBonus: TACTICAL_COMBAT.BASE_GROUND_BONUS,
+        techAirBonus: TACTICAL_COMBAT.BASE_AIR_BONUS,
+        techAAReduction: TACTICAL_COMBAT.BASE_AA_REDUCTION,
+        techAALethalityMultiplier: TACTICAL_COMBAT.BASE_AA_LETHALITY_MULT,
+        combatConsumed: { ground: 0, air: 0, aa: 0 },
         sumX: 0,
         sumY: 0,
         minX: spawnX,

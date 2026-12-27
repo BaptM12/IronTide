@@ -1,18 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AI, COMBAT, type BuildingTypeId } from './config/balance';
+import { SoundEngine, type AudioSettings } from './audio/SoundEngine';
+import { AI, COMBAT, type BuildingTypeId, type MapPresetId } from './config/balance';
 import { GameEngine } from './engine/GameEngine';
 import type {
   ActionFailureReason,
   ActionResult,
+  EngineSoundEvent,
   GameSnapshot,
+  MultiplayerCommand,
   ProductionLine,
   TileHoverInfo,
 } from './engine/types';
+import {
+  LobbyService,
+  type LobbyRow,
+  type MatchStartPayload,
+} from './net/LobbyService';
+import { getClientId } from './net/supabaseClient';
 import { BottomPanel } from './ui/BottomPanel';
 import { EndScreen } from './ui/EndScreen';
 import { GameCanvas } from './ui/GameCanvas';
+import { HomeScreen } from './ui/HomeScreen';
 import { Leaderboard } from './ui/Leaderboard';
+import { LobbyScreen } from './ui/LobbyScreen';
 import { TopBar } from './ui/TopBar';
+
+type AppScreen = 'HOME' | 'LOBBY' | 'GAME';
 
 const FAILURE_MESSAGES: Partial<Record<ActionFailureReason, string>> = {
   WATER_TILE: 'Zone maritime : cliquez sur un territoire terrestre.',
@@ -33,10 +46,29 @@ export function App() {
       botCount: AI.DEFAULT_BOT_COUNT,
       playerName: 'République',
       playerColorIndex: 0,
+      mapPreset: 'continents',
     });
   }
   const engine = engineRef.current;
 
+  const soundRef = useRef<SoundEngine | null>(null);
+  if (!soundRef.current) {
+    soundRef.current = new SoundEngine();
+  }
+  const sound = soundRef.current;
+
+  const lobbyServiceRef = useRef<LobbyService | null>(null);
+  if (!lobbyServiceRef.current) {
+    lobbyServiceRef.current = new LobbyService();
+  }
+  const lobbyService = lobbyServiceRef.current;
+
+  const initialLobbyParam =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('lobby')
+      : null;
+
+  const [screen, setScreen] = useState<AppScreen>(initialLobbyParam ? 'LOBBY' : 'HOME');
   const [snapshot, setSnapshot] = useState<GameSnapshot>(() => engine.getSnapshot());
   const [attackRatio, setAttackRatio] = useState<number>(COMBAT.ATTACK_RATIO_DEFAULT);
   const [buildMode, setBuildMode] = useState<BuildingTypeId | null>(null);
@@ -44,10 +76,13 @@ export function App() {
   const [fps, setFps] = useState<number>(60);
   const [toast, setToast] = useState<string | null>(null);
   const [resetSignal, setResetSignal] = useState<number>(0);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => sound.getSettings());
 
   const [playerName, setPlayerName] = useState(engine.playerName);
   const [playerColorIndex, setPlayerColorIndex] = useState(engine.playerColorIndex);
   const [botCount, setBotCount] = useState(engine.botCount);
+  const [mapPreset, setMapPreset] = useState<MapPresetId>(engine.mapPreset);
+  const [seed, setSeed] = useState<number>(engine.seed);
 
   const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -56,11 +91,37 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
+  // Unlock Web Audio on first user interaction anywhere in app
   useEffect(() => {
+    const onFirstGesture = () => {
+      sound.unlock();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { once: true });
+    window.addEventListener('keydown', onFirstGesture, { once: true });
     return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
-  }, []);
+  }, [sound]);
+
+  const handleAudioChange = useCallback(
+    (patch: Partial<AudioSettings>) => {
+      sound.unlock();
+      setAudioSettings(sound.updateSettings(patch));
+    },
+    [sound]
+  );
+
+  const handleSoundEvents = useCallback(
+    (events: EngineSoundEvent[], inCombat: boolean) => {
+      sound.setCombatIntensity(inCombat);
+      for (let i = 0; i < events.length; i++) {
+        sound.play(events[i]);
+      }
+    },
+    [sound]
+  );
 
   const syncSnapshot = useCallback(() => {
     setSnapshot(engine.getSnapshot());
@@ -75,23 +136,89 @@ export function App() {
     [showToast]
   );
 
-  const handleChangeName = (name: string) => {
-    setPlayerName(name);
-    engine.setPlayerConfig(name, playerColorIndex, botCount);
+  const dispatchCommand = useCallback(
+    (cmd: MultiplayerCommand): ActionResult => {
+      const res = engine.applyCommand(engine.playerFactionId, cmd);
+      if (res.ok && engine.isMultiplayer) {
+        lobbyService.broadcastCommand(engine.playerFactionId, cmd);
+      }
+      return res;
+    },
+    [engine, lobbyService]
+  );
+
+  const handleMapAttack = useCallback(
+    (worldX: number, worldY: number, ratio: number): ActionResult => {
+      if (engine.phase === 'SPAWN') {
+        const res = engine.spawnPlayer(worldX, worldY);
+        syncSnapshot();
+        return res;
+      }
+      return dispatchCommand({
+        type: 'ATTACK',
+        x: Math.floor(worldX),
+        y: Math.floor(worldY),
+        ratio,
+      });
+    },
+    [engine, dispatchCommand, syncSnapshot]
+  );
+
+  const handlePlaceBuilding = useCallback(
+    (type: BuildingTypeId, worldX: number, worldY: number): ActionResult => {
+      return dispatchCommand({
+        type: 'BUILD',
+        buildingType: type,
+        x: Math.floor(worldX),
+        y: Math.floor(worldY),
+      });
+    },
+    [dispatchCommand]
+  );
+
+  const handleChangeMapPreset = (preset: MapPresetId) => {
+    sound.play('click');
+    setMapPreset(preset);
+    engine.setPlayerConfig(playerName, playerColorIndex, botCount, preset);
+    syncSnapshot();
   };
 
-  const handleChangeColor = (idx: number) => {
-    setPlayerColorIndex(idx);
-    engine.setPlayerConfig(playerName, idx, botCount);
-  };
-
-  const handleChangeBotCount = (count: number) => {
-    setBotCount(count);
-    engine.setPlayerConfig(playerName, playerColorIndex, count);
-  };
-
-  const handleReset = useCallback(() => {
+  const handleChangeSeed = (nextSeed: number) => {
+    setSeed(nextSeed);
     engine.reset({
+      seed: nextSeed,
+      mapPreset,
+      playerName,
+      playerColorIndex,
+      botCount,
+    });
+    syncSnapshot();
+  };
+
+  const handlePlaySolo = useCallback(() => {
+    sound.unlock();
+    sound.play('click');
+    engine.reset({
+      seed,
+      mapPreset,
+      playerName,
+      playerColorIndex,
+      botCount,
+    });
+    setBuildMode(null);
+    setHoverTile(null);
+    setToast(null);
+    setResetSignal((n) => n + 1);
+    setScreen('GAME');
+    syncSnapshot();
+  }, [engine, sound, seed, mapPreset, playerName, playerColorIndex, botCount, syncSnapshot]);
+
+  const handleNewRandomMap = useCallback(() => {
+    const nextSeed = Math.floor(Math.random() * 999999) + 1;
+    setSeed(nextSeed);
+    engine.reset({
+      seed: nextSeed,
+      mapPreset,
       playerName,
       playerColorIndex,
       botCount,
@@ -101,98 +228,202 @@ export function App() {
     setHoverTile(null);
     setToast(null);
     syncSnapshot();
-  }, [engine, playerName, playerColorIndex, botCount, syncSnapshot]);
+  }, [engine, mapPreset, playerName, playerColorIndex, botCount, syncSnapshot]);
+
+  const handleGoHome = useCallback(() => {
+    sound.play('click');
+    void lobbyService.unsubscribe();
+    sound.setCombatIntensity(false);
+    setBuildMode(null);
+    setHoverTile(null);
+    setToast(null);
+    engine.reset({
+      seed,
+      mapPreset,
+      playerName,
+      playerColorIndex,
+      botCount,
+    });
+    setScreen('HOME');
+    syncSnapshot();
+  }, [engine, lobbyService, sound, seed, mapPreset, playerName, playerColorIndex, botCount, syncSnapshot]);
+
+  const handleMatchStart = useCallback(
+    (lobby: LobbyRow, payload: MatchStartPayload) => {
+      sound.unlock();
+      sound.play('spawn');
+      const localClientId = getClientId();
+
+      // Re-subscribe with live command handler for gameplay phase
+      lobbyService.subscribeToLobby(lobby.id, {
+        onLobbyUpdated: () => {},
+        onPlayersChanged: () => {},
+        onMatchStart: () => {},
+        onCommand: (msg) => {
+          if (msg.clientId === localClientId) return;
+          engine.applyCommand(msg.factionId, msg.cmd);
+        },
+      });
+
+      engine.startMultiplayerMatch(payload.players, localClientId, {
+        seed: payload.seed,
+        mapPreset: payload.mapPreset,
+        botCount: payload.botCount,
+      });
+
+      setMapPreset(payload.mapPreset);
+      setSeed(payload.seed);
+      setBuildMode(null);
+      setHoverTile(null);
+      setToast(null);
+      setResetSignal((n) => n + 1);
+      setScreen('GAME');
+      syncSnapshot();
+    },
+    [engine, lobbyService, sound, syncSnapshot]
+  );
 
   const handleCancelAttack = useCallback(
     (id: number) => {
-      engine.cancelPlayerAttack(id);
+      dispatchCommand({ type: 'CANCEL_ATTACK', attackId: id });
       syncSnapshot();
     },
-    [engine, syncSnapshot]
+    [dispatchCommand, syncSnapshot]
   );
 
   const handleCancelNaval = useCallback(
     (id: number) => {
-      engine.cancelPlayerNaval(id);
+      dispatchCommand({ type: 'CANCEL_NAVAL', navalId: id });
       syncSnapshot();
     },
-    [engine, syncSnapshot]
+    [dispatchCommand, syncSnapshot]
   );
 
   const handleSliderChange = useCallback(
     (line: ProductionLine, value: number) => {
-      engine.setPlayerSlider(line, value);
+      dispatchCommand({ type: 'SLIDER', line, value });
       syncSnapshot();
     },
-    [engine, syncSnapshot]
+    [dispatchCommand, syncSnapshot]
   );
 
   const handleToggleLock = useCallback(
     (line: ProductionLine) => {
-      engine.togglePlayerSliderLock(line);
+      sound.play('click');
+      dispatchCommand({ type: 'LOCK', line });
       syncSnapshot();
     },
-    [engine, syncSnapshot]
+    [dispatchCommand, sound, syncSnapshot]
   );
 
   const handleToggleStockUse = useCallback(
     (line: ProductionLine) => {
-      engine.togglePlayerStockUse(line);
+      sound.play('click');
+      dispatchCommand({ type: 'TOGGLE_STOCK', line });
       syncSnapshot();
     },
-    [engine, syncSnapshot]
+    [dispatchCommand, sound, syncSnapshot]
   );
 
-  const handleToggleBuildMode = useCallback((type: BuildingTypeId) => {
-    setBuildMode((cur) => (cur === type ? null : type));
-  }, []);
+  const handleToggleBuildMode = useCallback(
+    (type: BuildingTypeId) => {
+      sound.play('click');
+      setBuildMode((cur) => (cur === type ? null : type));
+    },
+    [sound]
+  );
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#071526]">
+    <main className="relative h-screen w-screen overflow-hidden bg-[#050c17]">
+      {/* Live strategic canvas runs underneath all screens */}
       <GameCanvas
         engine={engine}
         attackRatio={attackRatio}
         buildMode={buildMode}
         resetSignal={resetSignal}
+        showOverlays={screen === 'GAME'}
         onSnapshot={syncSnapshot}
         onHoverTile={setHoverTile}
         onActionResult={handleActionResult}
         onFps={setFps}
         onAttackRatioShortcut={setAttackRatio}
         onBuildModeShortcut={setBuildMode}
+        onMapAttack={handleMapAttack}
+        onPlaceBuilding={handlePlaceBuilding}
+        onSoundEvents={handleSoundEvents}
       />
 
-      <TopBar
-        snapshot={snapshot}
-        fps={fps}
-        playerName={playerName}
-        playerColorIndex={playerColorIndex}
-        botCount={botCount}
-        onChangePlayerName={handleChangeName}
-        onChangeColor={handleChangeColor}
-        onChangeBotCount={handleChangeBotCount}
-        onNewMap={handleReset}
-        onRestart={handleReset}
-        onToggleStockUse={handleToggleStockUse}
-      />
+      {screen === 'HOME' && (
+        <HomeScreen
+          playerName={playerName}
+          playerColorIndex={playerColorIndex}
+          botCount={botCount}
+          mapPreset={mapPreset}
+          seed={seed}
+          audioSettings={audioSettings}
+          onChangePlayerName={setPlayerName}
+          onChangeColor={setPlayerColorIndex}
+          onChangeBotCount={setBotCount}
+          onChangeMapPreset={handleChangeMapPreset}
+          onChangeSeed={handleChangeSeed}
+          onAudioChange={handleAudioChange}
+          onPlaySolo={handlePlaySolo}
+          onOpenLobbies={() => {
+            sound.unlock();
+            sound.play('click');
+            setScreen('LOBBY');
+          }}
+        />
+      )}
 
-      <Leaderboard snapshot={snapshot} />
+      {screen === 'LOBBY' && (
+        <LobbyScreen
+          lobbyService={lobbyService}
+          playerName={playerName}
+          playerColorIndex={playerColorIndex}
+          defaultMapPreset={mapPreset}
+          defaultSeed={seed}
+          defaultBotCount={botCount}
+          initialJoinCode={initialLobbyParam}
+          audioSettings={audioSettings}
+          onAudioChange={handleAudioChange}
+          onBackHome={handleGoHome}
+          onMatchStart={handleMatchStart}
+        />
+      )}
 
-      <BottomPanel
-        snapshot={snapshot}
-        attackRatio={attackRatio}
-        buildMode={buildMode}
-        hoverTile={hoverTile}
-        toast={toast}
-        onChangeAttackRatio={setAttackRatio}
-        onCancelAttack={handleCancelAttack}
-        onCancelNaval={handleCancelNaval}
-        onSliderChange={handleSliderChange}
-        onToggleLock={handleToggleLock}
-        onToggleBuildMode={handleToggleBuildMode}
-      />
+      {screen === 'GAME' && (
+        <>
+          <TopBar
+            snapshot={snapshot}
+            fps={fps}
+            audioSettings={audioSettings}
+            onAudioChange={handleAudioChange}
+            onNewMap={handleNewRandomMap}
+            onGoHome={handleGoHome}
+            onRestart={handleNewRandomMap}
+            onToggleStockUse={handleToggleStockUse}
+          />
 
-      <EndScreen snapshot={snapshot} onReplay={handleReset} />
+          <Leaderboard snapshot={snapshot} />
+
+          <BottomPanel
+            snapshot={snapshot}
+            attackRatio={attackRatio}
+            buildMode={buildMode}
+            hoverTile={hoverTile}
+            toast={toast}
+            onChangeAttackRatio={setAttackRatio}
+            onCancelAttack={handleCancelAttack}
+            onCancelNaval={handleCancelNaval}
+            onSliderChange={handleSliderChange}
+            onToggleLock={handleToggleLock}
+            onToggleBuildMode={handleToggleBuildMode}
+          />
+
+          <EndScreen snapshot={snapshot} onReplay={snapshot.isMultiplayer ? handleGoHome : handleNewRandomMap} />
+        </>
+      )}
     </main>
   );
 }

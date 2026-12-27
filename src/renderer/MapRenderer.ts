@@ -7,16 +7,47 @@ import {
   TROOPS,
   TerrainType,
   type BuildingTypeId,
+  type MapPresetId,
 } from '../config/balance';
 import type { GameEngine } from '../engine/GameEngine';
+import { generateMap } from '../engine/MapGenerator';
 import type { MapGrid } from '../engine/MapGrid';
 import type { Faction } from '../engine/types';
 import type { Camera } from './Camera';
 import { blendOwnedPixel, computeBaseTerrainRGB, formatTroops, packRGBA } from './colors';
 
 /**
+ * Renders a fast preview thumbnail for a map preset on the HomeScreen selector.
+ */
+export function renderMapThumbnail(
+  canvas: HTMLCanvasElement,
+  preset: MapPresetId,
+  seed: number
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const grid = generateMap(seed, preset);
+  const tw = canvas.width;
+  const th = canvas.height;
+  const img = ctx.createImageData(tw, th);
+  const px32 = new Uint32Array(img.data.buffer);
+
+  for (let y = 0; y < th; y++) {
+    const sy = Math.min(MAP_HEIGHT - 1, Math.floor((y / th) * MAP_HEIGHT));
+    for (let x = 0; x < tw; x++) {
+      const sx = Math.min(MAP_WIDTH - 1, Math.floor((x / tw) * MAP_WIDTH));
+      const idx = sy * MAP_WIDTH + sx;
+      const [r, g, b] = computeBaseTerrainRGB(grid, idx, sx, sy);
+      px32[y * tw + x] = packRGBA(r, g, b, 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/**
  * High-performance Canvas renderer backed by an offscreen 600x400 ImageData (Uint32Array).
- * Only modified frontier pixels are recomputed each frame via dirty-pixel tracking.
+ * Includes Phase 3 tactical air sortie trails and AA flak intercept bursts.
  */
 export class MapRenderer {
   private readonly offscreen: HTMLCanvasElement;
@@ -24,7 +55,6 @@ export class MapRenderer {
   private readonly imageData: ImageData;
   private readonly pixels32: Uint32Array;
 
-  /** Precomputed shaded base terrain RGBA bytes for zero-cost redraws */
   private readonly baseR = new Uint8Array(TOTAL_CELLS);
   private readonly baseG = new Uint8Array(TOTAL_CELLS);
   private readonly baseB = new Uint8Array(TOTAL_CELLS);
@@ -141,37 +171,49 @@ export class MapRenderer {
     engine: GameEngine,
     hoverCell: { x: number; y: number } | null,
     buildMode: BuildingTypeId | null,
-    nowMs: number
+    nowMs: number,
+    showOverlays = true
   ): void {
     this.syncTexture(engine);
 
     const vw = camera.viewportW;
     const vh = camera.viewportH;
 
-    // Deep ocean backdrop outside map bounds
-    ctx.fillStyle = '#061222';
+    ctx.fillStyle = '#050c17';
     ctx.fillRect(0, 0, vw, vh);
 
-    // Draw the 600x400 map bitmap with camera transform
     ctx.save();
     ctx.translate(vw * 0.5, vh * 0.5);
     ctx.scale(camera.zoom, camera.zoom);
     ctx.translate(-camera.x, -camera.y);
 
-    // Subtle map frame shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
     ctx.fillRect(-2, -2, MAP_WIDTH + 4, MAP_HEIGHT + 4);
 
     ctx.imageSmoothingEnabled = camera.zoom < 2.2;
     ctx.drawImage(this.offscreen, 0, 0);
 
-    // Crisp outer border frame
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
-    ctx.lineWidth = Math.max(0.5, 1 / camera.zoom);
+    // Subtle cartographic grid lines for IronTide command-table identity
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.lineWidth = Math.max(0.25, 0.6 / camera.zoom);
+    for (let gx = 60; gx < MAP_WIDTH; gx += 60) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, MAP_HEIGHT);
+      ctx.stroke();
+    }
+    for (let gy = 50; gy < MAP_HEIGHT; gy += 50) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(MAP_WIDTH, gy);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = 'rgba(212, 166, 74, 0.35)';
+    ctx.lineWidth = Math.max(0.5, 1.2 / camera.zoom);
     ctx.strokeRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
 
-    // Hover overlays in world space
-    if (hoverCell && engine.grid.inBounds(hoverCell.x, hoverCell.y)) {
+    if (showOverlays && hoverCell && engine.grid.inBounds(hoverCell.x, hoverCell.y)) {
       const idx = engine.grid.index(hoverCell.x, hoverCell.y);
       const isWater = engine.grid.isWater(idx);
 
@@ -212,7 +254,7 @@ export class MapRenderer {
         ctx.strokeStyle =
           ownerId === engine.playerFactionId
             ? 'rgba(255, 255, 255, 0.5)'
-            : 'rgba(251, 191, 36, 0.9)';
+            : 'rgba(245, 193, 76, 0.9)';
         ctx.lineWidth = Math.max(0.6, 1.5 / camera.zoom);
         ctx.strokeRect(hoverCell.x, hoverCell.y, 1, 1);
       }
@@ -220,8 +262,7 @@ export class MapRenderer {
 
     ctx.restore();
 
-    // Screen-space crisp overlays
-    if (engine.phase !== 'SPAWN') {
+    if (showOverlays && engine.phase !== 'SPAWN') {
       this.renderBuildings(ctx, camera, engine);
       this.renderBuildingEffects(ctx, camera, engine);
       if (engine.phase === 'PLAYING' && buildMode !== null && hoverCell) {
@@ -239,7 +280,113 @@ export class MapRenderer {
       }
       this.renderActiveAttackIndicators(ctx, camera, engine, nowMs);
       this.renderNavalTransports(ctx, camera, engine, nowMs);
+      this.renderAirSorties(ctx, camera, engine);
+      this.renderAAFlak(ctx, camera, engine);
       this.renderNationLabels(ctx, camera, engine);
+    }
+  }
+
+  private renderAirSorties(
+    ctx: CanvasRenderingContext2D,
+    camera: Camera,
+    engine: GameEngine
+  ): void {
+    const sorties = engine.combat.airSorties;
+    if (sorties.length === 0) return;
+
+    for (let i = 0; i < sorties.length; i++) {
+      const s = sorties[i];
+      const t = (engine.tickCount - s.createdTick) / Math.max(1, s.durationTicks);
+      if (t < 0 || t > 1) continue;
+
+      const x = s.fromX + (s.toX - s.fromX) * t;
+      const y = s.fromY + (s.toY - s.fromY) * t;
+      const tailT = Math.max(0, t - 0.28);
+      const tx = s.fromX + (s.toX - s.fromX) * tailT;
+      const ty = s.fromY + (s.toY - s.fromY) * tailT;
+
+      const pHead = camera.worldToScreen(x, y);
+      const pTail = camera.worldToScreen(tx, ty);
+      const angle = Math.atan2(pHead.y - pTail.y, pHead.x - pTail.x);
+      const alpha = t < 0.15 ? t / 0.15 : t > 0.85 ? (1 - t) / 0.15 : 1;
+
+      // Contrail streak
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pTail.x, pTail.y);
+      ctx.lineTo(pHead.x, pHead.y);
+      ctx.strokeStyle = `rgba(241, 245, 249, ${alpha * 0.55})`;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Aircraft silhouette
+      ctx.translate(pHead.x, pHead.y);
+      ctx.rotate(angle);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = s.colorHex;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(7, 0);
+      ctx.lineTo(-2, -1.5);
+      ctx.lineTo(-4, -6);
+      ctx.lineTo(-5, -6);
+      ctx.lineTo(-4, -1.2);
+      ctx.lineTo(-7, -2.8);
+      ctx.lineTo(-7, 2.8);
+      ctx.lineTo(-4, 1.2);
+      ctx.lineTo(-5, 6);
+      ctx.lineTo(-4, 6);
+      ctx.lineTo(-2, 1.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private renderAAFlak(
+    ctx: CanvasRenderingContext2D,
+    camera: Camera,
+    engine: GameEngine
+  ): void {
+    const bursts = engine.combat.aaFlakBursts;
+    if (bursts.length === 0) return;
+
+    for (let i = 0; i < bursts.length; i++) {
+      const b = bursts[i];
+      const t = (engine.tickCount - b.createdTick) / Math.max(1, b.durationTicks);
+      if (t < 0 || t > 1) continue;
+
+      const pos = camera.worldToScreen(b.x, b.y);
+      const r = 3 + t * 9;
+
+      // Dark flak smoke ring
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(30, 41, 59, ${(1 - t) * 0.5})`;
+      ctx.fill();
+
+      // Sharp orange/white flash in early frames
+      if (t < 0.45) {
+        const flashAlpha = 1 - t / 0.45;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, 2.5 + t * 7, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(253, 186, 116, ${flashAlpha * 0.95})`;
+        ctx.fill();
+
+        ctx.strokeStyle = `rgba(255, 255, 255, ${flashAlpha})`;
+        ctx.lineWidth = 1.2;
+        for (let k = 0; k < 4; k++) {
+          const a = b.seed * Math.PI * 2 + (k * Math.PI) / 2;
+          ctx.beginPath();
+          ctx.moveTo(pos.x + Math.cos(a) * 2, pos.y + Math.sin(a) * 2);
+          ctx.lineTo(pos.x + Math.cos(a) * (6 + t * 6), pos.y + Math.sin(a) * (6 + t * 6));
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
     }
   }
 
@@ -256,7 +403,6 @@ export class MapRenderer {
     ctx.globalAlpha = alpha;
     ctx.translate(sx, sy);
 
-    // Rounded dark badge
     const r = Math.max(2, halfSize * 0.35);
     const s = halfSize;
     ctx.beginPath();
@@ -279,7 +425,6 @@ export class MapRenderer {
 
     const p = halfSize * 0.56;
     if (type === BuildingType.CIV_FACTORY) {
-      // Sawtooth roof civilian factory silhouette (amber/gold)
       ctx.fillStyle = '#fbbf24';
       ctx.beginPath();
       ctx.moveTo(-p, p);
@@ -291,7 +436,6 @@ export class MapRenderer {
       ctx.closePath();
       ctx.fill();
     } else if (type === BuildingType.MIL_FACTORY) {
-      // Smokestack + armored block silhouette (coral/red)
       ctx.fillStyle = '#f87171';
       ctx.fillRect(-p, -p * 0.1, p * 2, p * 1.1);
       ctx.fillRect(p * 0.2, -p * 0.95, p * 0.45, p * 0.9);
@@ -493,22 +637,22 @@ export class MapRenderer {
       ctx.strokeStyle = 'rgba(9, 14, 26, 0.88)';
 
       if (showName) {
-        ctx.font = `${f.isPlayer ? 800 : 700} ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.font = `${f.isPlayer ? 800 : 700} ${fontSize}px "Chakra Petch", ui-sans-serif, system-ui, sans-serif`;
         ctx.lineWidth = Math.max(2.5, fontSize * 0.24);
         ctx.strokeText(f.name, screenPos.x, screenPos.y - fontSize * 0.55);
-        ctx.fillStyle = f.isPlayer ? '#fef08a' : '#f8fafc';
+        ctx.fillStyle = f.isPlayer ? '#fde68a' : '#f8fafc';
         ctx.fillText(f.name, screenPos.x, screenPos.y - fontSize * 0.55);
 
         const troopSize = Math.max(9, fontSize - 1);
         const troopText = formatTroops(f.troops);
-        ctx.font = `600 ${troopSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.font = `600 ${troopSize}px "JetBrains Mono", ui-monospace, monospace`;
         ctx.lineWidth = Math.max(2.2, troopSize * 0.22);
         ctx.strokeText(troopText, screenPos.x, screenPos.y + fontSize * 0.52);
         ctx.fillStyle = '#e2e8f0';
         ctx.fillText(troopText, screenPos.x, screenPos.y + fontSize * 0.52);
       } else {
         const troopText = formatTroops(f.troops);
-        ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.font = `700 ${fontSize}px "JetBrains Mono", ui-monospace, monospace`;
         ctx.lineWidth = 2.4;
         ctx.strokeText(troopText, screenPos.x, screenPos.y);
         ctx.fillStyle = '#f8fafc';

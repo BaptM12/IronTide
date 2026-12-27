@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { BuildingType, MAP_HEIGHT, MAP_WIDTH, TICK_MS, type BuildingTypeId } from '../config/balance';
 import type { GameEngine } from '../engine/GameEngine';
-import type { ActionResult, TileHoverInfo } from '../engine/types';
+import type { ActionResult, EngineSoundEvent, TileHoverInfo } from '../engine/types';
 import { Camera } from '../renderer/Camera';
 import { MapRenderer } from '../renderer/MapRenderer';
 
@@ -10,12 +10,16 @@ interface GameCanvasProps {
   attackRatio: number;
   buildMode: BuildingTypeId | null;
   resetSignal: number;
+  showOverlays?: boolean;
   onSnapshot: () => void;
   onHoverTile: (info: TileHoverInfo | null) => void;
   onActionResult: (result: ActionResult) => void;
   onFps: (fps: number) => void;
   onAttackRatioShortcut: (ratio: number) => void;
   onBuildModeShortcut: (mode: BuildingTypeId | null) => void;
+  onMapAttack: (worldX: number, worldY: number, ratio: number) => ActionResult;
+  onPlaceBuilding: (type: BuildingTypeId, worldX: number, worldY: number) => ActionResult;
+  onSoundEvents: (events: EngineSoundEvent[], inCombat: boolean) => void;
 }
 
 const DRAG_THRESHOLD_PX = 6;
@@ -26,12 +30,16 @@ export function GameCanvas({
   attackRatio,
   buildMode,
   resetSignal,
+  showOverlays = true,
   onSnapshot,
   onHoverTile,
   onActionResult,
   onFps,
   onAttackRatioShortcut,
   onBuildModeShortcut,
+  onMapAttack,
+  onPlaceBuilding,
+  onSoundEvents,
 }: GameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraRef = useRef<Camera>(new Camera());
@@ -42,6 +50,8 @@ export function GameCanvas({
   attackRatioRef.current = attackRatio;
   const buildModeRef = useRef(buildMode);
   buildModeRef.current = buildMode;
+  const showOverlaysRef = useRef(showOverlays);
+  showOverlaysRef.current = showOverlays;
   const onSnapshotRef = useRef(onSnapshot);
   onSnapshotRef.current = onSnapshot;
   const onHoverTileRef = useRef(onHoverTile);
@@ -54,6 +64,12 @@ export function GameCanvas({
   onShortcutRef.current = onAttackRatioShortcut;
   const onBuildShortcutRef = useRef(onBuildModeShortcut);
   onBuildShortcutRef.current = onBuildModeShortcut;
+  const onMapAttackRef = useRef(onMapAttack);
+  onMapAttackRef.current = onMapAttack;
+  const onPlaceBuildingRef = useRef(onPlaceBuilding);
+  onPlaceBuildingRef.current = onPlaceBuilding;
+  const onSoundEventsRef = useRef(onSoundEvents);
+  onSoundEventsRef.current = onSoundEvents;
 
   useEffect(() => {
     cameraRef.current.fitToMap(MAP_WIDTH, MAP_HEIGHT);
@@ -86,8 +102,9 @@ export function GameCanvas({
 
     const keysDown = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!showOverlaysRef.current) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
       const k = e.key.toLowerCase();
       keysDown.add(k);
@@ -143,6 +160,7 @@ export function GameCanvas({
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (!showOverlaysRef.current) return;
       if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
       canvas.setPointerCapture(e.pointerId);
       pointerDown = true;
@@ -156,6 +174,7 @@ export function GameCanvas({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (!showOverlaysRef.current) return;
       const { sx, sy } = getLocalPos(e.clientX, e.clientY);
 
       if (pointerDown) {
@@ -187,7 +206,6 @@ export function GameCanvas({
       canvas.style.cursor =
         engine.phase === 'SPAWN' || buildModeRef.current !== null ? 'crosshair' : 'pointer';
 
-      // Quick right-click cancels active build mode
       if (pointerButton === 2 && !dragged && buildModeRef.current !== null) {
         onBuildShortcutRef.current(null);
         return;
@@ -198,16 +216,14 @@ export function GameCanvas({
         const world = camera.screenToWorld(sx, sy);
 
         if (engine.phase === 'PLAYING' && buildModeRef.current !== null) {
-          const res = engine.placePlayerBuilding(buildModeRef.current, world.x, world.y);
+          const res = onPlaceBuildingRef.current(buildModeRef.current, world.x, world.y);
           onActionResultRef.current(res);
           onSnapshotRef.current();
-          if (res.ok) {
-            onBuildShortcutRef.current(null);
-          }
+          if (res.ok) onBuildShortcutRef.current(null);
           return;
         }
 
-        const res = engine.handleMapClick(world.x, world.y, attackRatioRef.current);
+        const res = onMapAttackRef.current(world.x, world.y, attackRatioRef.current);
         onActionResultRef.current(res);
         onSnapshotRef.current();
       }
@@ -221,6 +237,7 @@ export function GameCanvas({
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (!showOverlaysRef.current) return;
       e.preventDefault();
       const { sx, sy } = getLocalPos(e.clientX, e.clientY);
       const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
@@ -248,34 +265,51 @@ export function GameCanvas({
       const dtMs = Math.min(250, now - lastTime);
       lastTime = now;
 
-      const panSpeed = 420 * (dtMs / 1000);
-      let kdx = 0;
-      let kdy = 0;
-      if (keysDown.has('w') || keysDown.has('z') || keysDown.has('arrowup')) kdy += panSpeed;
-      if (keysDown.has('s') || keysDown.has('arrowdown')) kdy -= panSpeed;
-      if (keysDown.has('a') || keysDown.has('q') || keysDown.has('arrowleft')) kdx += panSpeed;
-      if (keysDown.has('d') || keysDown.has('arrowright')) kdx -= panSpeed;
-      if (kdx !== 0 || kdy !== 0) {
-        camera.panByScreenDelta(kdx, kdy, MAP_WIDTH, MAP_HEIGHT);
+      if (showOverlaysRef.current) {
+        const panSpeed = 420 * (dtMs / 1000);
+        let kdx = 0;
+        let kdy = 0;
+        if (keysDown.has('w') || keysDown.has('z') || keysDown.has('arrowup')) kdy += panSpeed;
+        if (keysDown.has('s') || keysDown.has('arrowdown')) kdy -= panSpeed;
+        if (keysDown.has('a') || keysDown.has('q') || keysDown.has('arrowleft')) kdx += panSpeed;
+        if (keysDown.has('d') || keysDown.has('arrowright')) kdx -= panSpeed;
+        if (kdx !== 0 || kdy !== 0) {
+          camera.panByScreenDelta(kdx, kdy, MAP_WIDTH, MAP_HEIGHT);
+        }
       }
 
-      accumulator += dtMs;
       let ticksRun = 0;
-      while (accumulator >= TICK_MS && ticksRun < MAX_TICKS_PER_FRAME) {
-        engine.stepTick();
-        accumulator -= TICK_MS;
-        ticksRun++;
-      }
-      if (ticksRun === MAX_TICKS_PER_FRAME) {
-        accumulator = 0;
+      if (showOverlaysRef.current) {
+        accumulator += dtMs;
+        while (accumulator >= TICK_MS && ticksRun < MAX_TICKS_PER_FRAME) {
+          engine.stepTick();
+          accumulator -= TICK_MS;
+          ticksRun++;
+        }
+        if (ticksRun === MAX_TICKS_PER_FRAME) accumulator = 0;
+
+        const events = engine.drainSoundEvents();
+        if (events.length > 0 || ticksRun > 0) {
+          onSoundEventsRef.current(events, engine.isPlayerInActiveCombat());
+        }
       }
 
-      renderer.render(ctx, camera, engine, hoverCellRef.current, buildModeRef.current, now);
+      renderer.render(
+        ctx,
+        camera,
+        engine,
+        hoverCellRef.current,
+        buildModeRef.current,
+        now,
+        showOverlaysRef.current
+      );
 
-      snapshotTimer += dtMs;
-      if (snapshotTimer >= 100 || ticksRun > 0) {
-        snapshotTimer = 0;
-        onSnapshotRef.current();
+      if (showOverlaysRef.current) {
+        snapshotTimer += dtMs;
+        if (snapshotTimer >= 100 || ticksRun > 0) {
+          snapshotTimer = 0;
+          onSnapshotRef.current();
+        }
       }
 
       fpsFrames++;

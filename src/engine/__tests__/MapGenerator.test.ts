@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MAP_HEIGHT, MAP_WIDTH, TerrainType } from '../../config/balance';
+import { MAP_HEIGHT, MAP_PRESETS, MAP_WIDTH, TerrainType } from '../../config/balance';
 import { generateMap } from '../MapGenerator';
 
 describe('MapGenerator', () => {
   it('generates exact 600x400 grid deterministically by seed', () => {
-    const a = generateMap(4242);
-    const b = generateMap(4242);
+    const a = generateMap(4242, 'continents');
+    const b = generateMap(4242, 'continents');
 
     expect(a.width).toBe(MAP_WIDTH);
     expect(a.height).toBe(MAP_HEIGHT);
@@ -13,6 +13,15 @@ describe('MapGenerator', () => {
     expect(a.totalLandTiles).toBe(b.totalLandTiles);
     expect(a.terrain).toEqual(b.terrain);
     expect(a.elevation).toEqual(b.elevation);
+  });
+
+  it('generates all 5 map presets with playable land ratios', () => {
+    for (const preset of MAP_PRESETS) {
+      const grid = generateMap(2026, preset.id);
+      const landShare = grid.totalLandTiles / grid.size;
+      expect(landShare).toBeGreaterThan(0.3);
+      expect(landShare).toBeLessThan(0.7);
+    }
   });
 
   it('produces all terrain types with balanced land share', () => {
