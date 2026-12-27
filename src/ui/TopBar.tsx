@@ -162,7 +162,7 @@ export function TopBar({
             </div>
 
             {/* Compact Stockpile widgets */}
-            <div className="hidden lg:flex items-center gap-1.5">
+            <div className="hidden md:flex items-center gap-1.5">
               {STOCK_LINES.map((meta) => {
                 const unlocked = econ.unlockedLines[meta.key];
                 if (!unlocked) {

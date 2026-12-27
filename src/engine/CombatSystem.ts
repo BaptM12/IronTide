@@ -21,6 +21,7 @@ import type {
   AirSortieVisual,
   EngineSoundEvent,
   Faction,
+  FrontSpark,
   NavalTransport,
 } from './types';
 
@@ -219,6 +220,7 @@ export class CombatSystem {
   readonly navalTransports: NavalTransport[] = [];
   readonly airSorties: AirSortieVisual[] = [];
   readonly aaFlakBursts: AAFlakBurst[] = [];
+  readonly frontSparks: FrontSpark[] = [];
 
   private readonly pathfinder = new NavalPathfinder();
   private nextAttackId = 1;
@@ -230,6 +232,7 @@ export class CombatSystem {
     this.navalTransports.length = 0;
     this.airSorties.length = 0;
     this.aaFlakBursts.length = 0;
+    this.frontSparks.length = 0;
     this.nextAttackId = 1;
     this.nextNavalId = 1;
     this.nextSortieId = 1;
@@ -522,6 +525,11 @@ export class CombatSystem {
     for (let i = this.aaFlakBursts.length - 1; i >= 0; i--) {
       if (tickNumber - this.aaFlakBursts[i].createdTick > this.aaFlakBursts[i].durationTicks) {
         this.aaFlakBursts.splice(i, 1);
+      }
+    }
+    for (let i = this.frontSparks.length - 1; i >= 0; i--) {
+      if (tickNumber - this.frontSparks[i].createdTick > this.frontSparks[i].durationTicks) {
+        this.frontSparks.splice(i, 1);
       }
     }
 
@@ -856,6 +864,8 @@ export class CombatSystem {
             economy && economy.hasFriendlyFortNear(cxTmp, cyTmp, defender.id)
               ? ECONOMY.FORT.defenseMult
               : 1.0;
+          const encircledMult =
+            grid.encircled[cellIdx] === 1 ? COMBAT.ENCIRCLED_DEFENSE_MULT : 1.0;
           const defDensity = Math.min(
             COMBAT.MAX_DEFENDER_PER_TILE,
             Math.max(
@@ -867,11 +877,13 @@ export class CombatSystem {
             (COMBAT.BASE_ENEMY_TILE_COST + defDensity) *
             tStats.defenseMult *
             fortMult *
+            encircledMult *
             costFactor;
           if (terrainId === TerrainType.PLAINS) tileCost /= attacker.plainsSpeedMult;
           defenderLoss = Math.min(
             defender.troops,
-            ((defDensity * COMBAT.DEFENDER_LOSS_RATIO) / (tStats.defenseMult * fortMult)) *
+            ((defDensity * COMBAT.DEFENDER_LOSS_RATIO) /
+              (tStats.defenseMult * fortMult * encircledMult)) *
               lossFactor
           );
         } else {
@@ -887,9 +899,13 @@ export class CombatSystem {
         workSpent += tileCost;
         cellsCaptured++;
 
+        attacker.totalTroopsLost += tileCost;
         if (defender) {
           defender.troops = Math.max(0, defender.troops - defenderLoss);
           defender.lastAttackedTick = tickNumber;
+          defender.totalTroopsLost += defenderLoss;
+          defender.totalEnemyKilled += tileCost;
+          attacker.totalEnemyKilled += defenderLoss;
         }
 
         grid.setOwner(cellIdx, attacker.id, factionsById);
@@ -898,6 +914,19 @@ export class CombatSystem {
         const cy = (cellIdx - cx) / w;
         attack.lastFrontX = cx;
         attack.lastFrontY = cy;
+
+        // Battlefield sparks & artillery smoke on contested nation fronts
+        if (!isNeutral && cellsCaptured <= 2 && this.frontSparks.length < 70 && rng.next() < 0.55) {
+          this.frontSparks.push({
+            x: cx + rng.range(-3, 3),
+            y: cy + rng.range(-3, 3),
+            tx: cx + rng.range(-6, 6),
+            ty: cy + rng.range(-6, 6),
+            createdTick: tickNumber,
+            durationTicks: rng.int(4, 7),
+            kind: rng.next() < 0.55 ? 'artillery' : 'smoke',
+          });
+        }
 
         this.pushNeighbors(
           grid,

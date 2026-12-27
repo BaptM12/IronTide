@@ -33,6 +33,8 @@ export class MapGrid {
   readonly building = new Uint16Array(TOTAL_CELLS);
   /** 1 if land cell has at least one water neighbor (4-connected) */
   readonly isCoastal = new Uint8Array(TOTAL_CELLS);
+  /** 1 if land cell belongs to an encircled pocket cut off from core & sea */
+  readonly encircled = new Uint8Array(TOTAL_CELLS);
   /** Coarse 60x40 navigability grid: 1 = navigable water cell */
   readonly waterGridCoarse = new Uint8Array(COARSE_WIDTH * COARSE_HEIGHT);
 
@@ -72,13 +74,21 @@ export class MapGrid {
 
   markDirtyWithNeighbors(idx: number): void {
     const w = this.width;
+    const h = this.height;
     const x = idx % w;
     const y = (idx - x) / w;
-    this.markDirty(idx);
-    if (x > 0) this.markDirty(idx - 1);
-    if (x < w - 1) this.markDirty(idx + 1);
-    if (y > 0) this.markDirty(idx - w);
-    if (y < this.height - 1) this.markDirty(idx + w);
+    // Radius-2 neighborhood so HOI4-style double-layer borders stay seamless
+    for (let dy = -2; dy <= 2; dy++) {
+      const ny = y + dy;
+      if (ny < 0 || ny >= h) continue;
+      const row = ny * w;
+      for (let dx = -2; dx <= 2; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > 2) continue;
+        const nx = x + dx;
+        if (nx < 0 || nx >= w) continue;
+        this.markDirty(row + nx);
+      }
+    }
   }
 
   clearDirty(): void {
@@ -189,20 +199,46 @@ export class MapGrid {
 
   /** Checks if a cell is on the border (at least one orthogonal neighbor has a different owner or is water). */
   isBorderPixel(idx: number): boolean {
+    return this.getBorderDepth(idx) === 1;
+  }
+
+  /**
+   * Returns 1 for outer border pixel, 2 for inner glowing rim pixel, 0 for deep interior.
+   */
+  getBorderDepth(idx: number): 0 | 1 | 2 {
     const o = this.owner[idx];
-    if (o === 0) return false;
+    if (o === 0) return 0;
     const w = this.width;
     const h = this.height;
     const x = idx % w;
     const y = (idx - x) / w;
     const owner = this.owner;
 
-    if (x === 0 || x === w - 1 || y === 0 || y === h - 1) return true;
-    if (owner[idx - 1] !== o) return true;
-    if (owner[idx + 1] !== o) return true;
-    if (owner[idx - w] !== o) return true;
-    if (owner[idx + w] !== o) return true;
-    return false;
+    if (x === 0 || x === w - 1 || y === 0 || y === h - 1) return 1;
+    if (
+      owner[idx - 1] !== o ||
+      owner[idx + 1] !== o ||
+      owner[idx - w] !== o ||
+      owner[idx + w] !== o
+    ) {
+      return 1;
+    }
+
+    if (x === 1 || x === w - 2 || y === 1 || y === h - 2) return 2;
+    if (
+      owner[idx - 2] !== o ||
+      owner[idx + 2] !== o ||
+      owner[idx - w * 2] !== o ||
+      owner[idx + w * 2] !== o ||
+      owner[idx - w - 1] !== o ||
+      owner[idx - w + 1] !== o ||
+      owner[idx + w - 1] !== o ||
+      owner[idx + w + 1] !== o
+    ) {
+      return 2;
+    }
+
+    return 0;
   }
 
   /** Recomputes derived coastal and coarse naval navigability arrays after terrain generation. */
@@ -266,6 +302,7 @@ export class MapGrid {
   resetOwnership(): void {
     this.owner.fill(0);
     this.building.fill(0);
+    this.encircled.fill(0);
     this.clearDirty();
     this.fullDirty = true;
   }

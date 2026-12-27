@@ -1,7 +1,9 @@
 import {
   AI,
   BuildingType,
+  COMBAT,
   ECONOMY,
+  HISTORY,
   NATION_COLORS,
   TACTICAL_COMBAT,
   TERRAIN_STATS,
@@ -16,6 +18,7 @@ import {
 import { AIController } from './AIController';
 import { CombatSystem, computeLogisticGrowth } from './CombatSystem';
 import { EconomySystem, computeFactoryCost, getBuildingLabel } from './EconomySystem';
+import { EncirclementSystem } from './EncirclementSystem';
 import { generateMap } from './MapGenerator';
 import type { MapGrid } from './MapGrid';
 import { Mulberry32 } from './prng';
@@ -30,10 +33,12 @@ import type {
   GameFeedEvent,
   GamePhase,
   GameSnapshot,
+  HistorySample,
   MultiplayerCommand,
   MultiplayerPlayerConfig,
   NavalSummary,
   PlayerEconomySnapshot,
+  PlayerStatsSnapshot,
   PlayerTechSnapshot,
   ProductionLine,
   RadarIntel,
@@ -49,6 +54,7 @@ export class GameEngine {
   readonly combat = new CombatSystem();
   readonly economy = new EconomySystem();
   readonly tech = new TechSystem();
+  readonly encirclement = new EncirclementSystem();
   readonly ai = new AIController();
 
   factions: Faction[] = [];
@@ -66,11 +72,13 @@ export class GameEngine {
   tickCount = 0;
 
   feedEvents: GameFeedEvent[] = [];
+  history: HistorySample[] = [];
   private nextFeedId = 1;
   private rng = new Mulberry32(1337);
   private soundEvents: EngineSoundEvent[] = [];
   private aliveTracked = new Set<number>();
   private lastAlertTick = -999;
+  private lastEncircledWarned = 0;
 
   mapVersion = 0;
 
@@ -158,8 +166,10 @@ export class GameEngine {
     this.winnerId = null;
     this.tickCount = 0;
     this.feedEvents = [];
+    this.history = [];
     this.soundEvents = [];
     this.lastAlertTick = -999;
+    this.lastEncircledWarned = 0;
   }
 
   setPlayerConfig(
@@ -200,8 +210,14 @@ export class GameEngine {
       maxTroops: TROOPS.BASE_CAP,
       troopsPerSec: 0,
       tileCount: 0,
+      encircledTileCount: 0,
       coastalCount: 0,
       peakTileCount: 0,
+      totalProduced: { ground: 0, air: 0, aa: 0 },
+      totalTroopsLost: 0,
+      totalEnemyKilled: 0,
+      capitalX: cx,
+      capitalY: cy,
       gold: ECONOMY.STARTING_GOLD,
       goldPerSec: ECONOMY.BASE_GOLD_PER_SEC,
       civCount: 0,
@@ -553,12 +569,13 @@ export class GameEngine {
     this.tickCount++;
     const dtSec = 1 / TICK_RATE;
 
-    // 1. Troop cap (with civ_log_3 bonus) & logistic growth
+    // 1. Troop cap (excludes encircled pockets, applies civ_log_3 bonus) & logistic growth
     for (let i = 0; i < this.factions.length; i++) {
       const f = this.factions[i];
       if (!f.alive) continue;
+      const suppliedTiles = Math.max(0, f.tileCount - f.encircledTileCount);
       f.maxTroops = Math.round(
-        (TROOPS.BASE_CAP + f.tileCount * TROOPS.TROOPS_PER_TILE) * f.troopCapMult
+        (TROOPS.BASE_CAP + suppliedTiles * TROOPS.TROOPS_PER_TILE) * f.troopCapMult
       );
       const delta = computeLogisticGrowth(f.troops, f.maxTroops, dtSec);
       f.troops = Math.min(f.maxTroops, f.troops + delta);
@@ -585,8 +602,24 @@ export class GameEngine {
       this.economy
     );
 
-    // 4. Economy & stock production
-    this.economy.tick(this.factions, dtSec, this.tickCount);
+    // 4. Economy & stock production (excludes encircled pockets)
+    this.economy.tick(this.factions, dtSec, this.tickCount, this.grid);
+
+    // 4b. Periodic encirclement check & history sample for EndScreen charts
+    if (this.tickCount % COMBAT.ENCIRCLEMENT_CHECK_INTERVAL_TICKS === 0) {
+      this.encirclement.update(this.grid, this.factions);
+      const p = this.factionsById[this.playerFactionId];
+      if (p && p.alive && p.encircledTileCount >= 25 && p.encircledTileCount > this.lastEncircledWarned + 10) {
+        this.lastEncircledWarned = p.encircledTileCount;
+        this.pushFeed(`Poche encerclée (${p.encircledTileCount} tuiles, déf ×0.5)`, 'alert');
+      } else if (p && p.encircledTileCount < 10) {
+        this.lastEncircledWarned = 0;
+      }
+    }
+
+    if (this.tickCount % HISTORY.SAMPLE_INTERVAL_TICKS === 0) {
+      this.recordHistorySample();
+    }
 
     // 5. Track eliminations in tactical feed
     for (let i = 0; i < this.factions.length; i++) {
@@ -635,6 +668,26 @@ export class GameEngine {
     this.checkEndCondition();
   }
 
+  private recordHistorySample(): void {
+    const totalLand = Math.max(1, this.grid.totalLandTiles);
+    const shares: Record<number, number> = {};
+    for (let i = 0; i < this.factions.length; i++) {
+      const f = this.factions[i];
+      shares[f.id] = f.tileCount / totalLand;
+    }
+    const p = this.factionsById[this.playerFactionId];
+    this.history.push({
+      elapsedSec: this.tickCount / TICK_RATE,
+      shares,
+      playerProduced: p ? { ...p.totalProduced } : { ground: 0, air: 0, aa: 0 },
+      playerTroopsLost: p ? Math.round(p.totalTroopsLost) : 0,
+      playerEnemyKilled: p ? Math.round(p.totalEnemyKilled) : 0,
+    });
+    if (this.history.length > HISTORY.MAX_POINTS) {
+      this.history.shift();
+    }
+  }
+
   private refreshLabels(): void {
     const grid = this.grid;
     for (let i = 0; i < this.factions.length; i++) {
@@ -659,6 +712,15 @@ export class GameEngine {
             f.labelY = found.y;
           }
         }
+      }
+      // Relocate capital marker if capital tile was captured
+      const capIdx = grid.index(
+        Math.min(grid.width - 1, Math.max(0, Math.round(f.capitalX))),
+        Math.min(grid.height - 1, Math.max(0, Math.round(f.capitalY)))
+      );
+      if (grid.owner[capIdx] !== f.id) {
+        f.capitalX = Math.round(f.labelX);
+        f.capitalY = Math.round(f.labelY);
       }
     }
   }
@@ -763,6 +825,7 @@ export class GameEngine {
       ownerTroops: ownerFaction ? Math.floor(ownerFaction.troops) : 0,
       ownerTiles: ownerFaction ? ownerFaction.tileCount : 0,
       isCoastal: this.grid.isCoastal[idx] === 1,
+      isEncircled: this.grid.encircled[idx] === 1,
       buildingType,
       buildingLabel: getBuildingLabel(buildingType),
       radarIntel,
@@ -880,6 +943,19 @@ export class GameEngine {
 
     const winner = this.winnerId !== null ? this.factionsById[this.winnerId] : undefined;
 
+    const playerStats: PlayerStatsSnapshot | null = pObj
+      ? {
+          totalProduced: {
+            ground: Math.round(pObj.totalProduced.ground),
+            air: Math.round(pObj.totalProduced.air),
+            aa: Math.round(pObj.totalProduced.aa),
+          },
+          troopsLost: Math.round(pObj.totalTroopsLost),
+          enemyKilled: Math.round(pObj.totalEnemyKilled),
+          encircledTiles: pObj.encircledTileCount,
+        }
+      : null;
+
     return {
       phase: this.phase,
       mapPreset: this.mapPreset,
@@ -895,6 +971,8 @@ export class GameEngine {
       playerAttacks,
       playerTransports,
       feedEvents: [...this.feedEvents],
+      history: this.history,
+      playerStats,
       winnerId: this.winnerId,
       winnerName: winner ? winner.name : null,
       playerWon: this.phase === 'ENDED' && this.winnerId === this.playerFactionId,

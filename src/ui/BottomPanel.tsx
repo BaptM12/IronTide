@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   BuildingType,
   COMBAT,
@@ -64,6 +65,7 @@ export function BottomPanel({
   onZoomOut,
   onResetView,
 }: BottomPanelProps) {
+  const [showHelp, setShowHelp] = useState(false);
   const pf = snapshot.playerFaction;
   const econ = snapshot.playerEconomy;
   const tech = snapshot.playerTech;
@@ -196,6 +198,11 @@ export function BottomPanel({
               {hoverTile.buildingLabel && (
                 <div className="mt-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-300">
                   {hoverTile.buildingLabel}
+                </div>
+              )}
+              {hoverTile.isEncircled && (
+                <div className="mt-1 rounded bg-rose-950/90 px-1.5 py-0.5 text-[9px] font-bold text-rose-300 ring-1 ring-rose-500/50">
+                  ENCERCLEMENT (déf ×0.5)
                 </div>
               )}
               {hoverTile.radarIntel && (
@@ -488,32 +495,58 @@ export function BottomPanel({
           </div>
         )}
 
-        {/* OpenFront Zoom controls (Bottom Right) */}
-        <div className="it-panel pointer-events-auto flex flex-col gap-0.5 rounded-xl p-1 shrink-0">
-          <button
-            type="button"
-            onClick={onZoomIn}
-            title="Zoom +"
-            className="h-7 w-7 rounded-lg text-sm font-bold text-slate-200 hover:bg-slate-700/80 cursor-pointer"
-          >
-            +
-          </button>
-          <button
-            type="button"
-            onClick={onResetView}
-            title="Recentrer la carte [R]"
-            className="h-7 w-7 rounded-lg text-xs font-bold text-[#e7b94f] hover:bg-slate-700/80 cursor-pointer"
-          >
-            ⌖
-          </button>
-          <button
-            type="button"
-            onClick={onZoomOut}
-            title="Zoom −"
-            className="h-7 w-7 rounded-lg text-sm font-bold text-slate-200 hover:bg-slate-700/80 cursor-pointer"
-          >
-            −
-          </button>
+        {/* OpenFront Zoom & Shortcut Help (Bottom Right) */}
+        <div className="relative flex flex-col items-end gap-1.5 shrink-0">
+          {showHelp && (
+            <div className="it-panel pointer-events-auto w-52 rounded-xl p-2.5 text-[10px] text-slate-300 space-y-1">
+              <div className="font-display font-bold uppercase tracking-wider text-[#e7b94f]">
+                Raccourcis clavier
+              </div>
+              <div className="flex justify-between"><span>% d’attaque</span><span className="font-mono text-slate-100">1 – 4</span></div>
+              <div className="flex justify-between"><span>Civ / Mil / Fort / Radar</span><span className="font-mono text-slate-100">C M F V</span></div>
+              <div className="flex justify-between"><span>Tech Mil / Tech Civ</span><span className="font-mono text-slate-100">T / Y</span></div>
+              <div className="flex justify-between"><span>Caméra</span><span className="font-mono text-slate-100">ZQSD / Glisser</span></div>
+              <div className="flex justify-between"><span>Recentrer / Annuler</span><span className="font-mono text-slate-100">R / Échap</span></div>
+            </div>
+          )}
+          <div className="it-panel pointer-events-auto flex flex-col gap-0.5 rounded-xl p-1">
+            <button
+              type="button"
+              onClick={() => setShowHelp((v) => !v)}
+              title="Raccourcis clavier"
+              className={`h-7 w-7 rounded-lg text-xs font-bold cursor-pointer ${
+                showHelp
+                  ? 'bg-[#e7b94f] text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-700/80'
+              }`}
+            >
+              ?
+            </button>
+            <button
+              type="button"
+              onClick={onZoomIn}
+              title="Zoom +"
+              className="h-7 w-7 rounded-lg text-sm font-bold text-slate-200 hover:bg-slate-700/80 cursor-pointer"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              onClick={onResetView}
+              title="Recentrer la carte [R]"
+              className="h-7 w-7 rounded-lg text-xs font-bold text-[#e7b94f] hover:bg-slate-700/80 cursor-pointer"
+            >
+              ⌖
+            </button>
+            <button
+              type="button"
+              onClick={onZoomOut}
+              title="Zoom −"
+              className="h-7 w-7 rounded-lg text-sm font-bold text-slate-200 hover:bg-slate-700/80 cursor-pointer"
+            >
+              −
+            </button>
+          </div>
         </div>
       </div>
     </div>

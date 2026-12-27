@@ -201,6 +201,10 @@ export class EconomySystem {
     faction.prodPerSec = { ground: 0, air: 0, aa: 0 };
     faction.netFlowPerSec = { ground: 0, air: 0, aa: 0 };
     faction.useStock = { ground: true, air: true, aa: true };
+    faction.encircledTileCount = 0;
+    faction.totalProduced = { ground: 0, air: 0, aa: 0 };
+    faction.totalTroopsLost = 0;
+    faction.totalEnemyKilled = 0;
     faction.techGroundBonus = TACTICAL_COMBAT.BASE_GROUND_BONUS;
     faction.techAirBonus = TACTICAL_COMBAT.BASE_AIR_BONUS;
     faction.techAAReduction = TACTICAL_COMBAT.BASE_AA_REDUCTION;
@@ -504,15 +508,38 @@ export class EconomySystem {
     }
   }
 
-  tick(factions: readonly Faction[], dtSec: number, tickNumber: number): void {
+  tick(
+    factions: readonly Faction[],
+    dtSec: number,
+    tickNumber: number,
+    grid?: MapGrid
+  ): void {
     for (let i = 0; i < factions.length; i++) {
       const f = factions[i];
       if (!f.alive) continue;
 
+      // Encircled pockets stop generating gold and encircled civ factories go offline
+      const productiveTiles = Math.max(0, f.tileCount - f.encircledTileCount);
+      let activeCiv = f.civCount;
+      if (grid && f.encircledTileCount > 0) {
+        let encircledCiv = 0;
+        for (let bi = 0; bi < this.buildings.length; bi++) {
+          const b = this.buildings[bi];
+          if (
+            b.ownerId === f.id &&
+            b.type === BuildingType.CIV_FACTORY &&
+            grid.encircled[b.cellIdx] === 1
+          ) {
+            encircledCiv++;
+          }
+        }
+        activeCiv = Math.max(0, f.civCount - encircledCiv);
+      }
+
       f.goldPerSec =
         ECONOMY.BASE_GOLD_PER_SEC +
-        f.tileCount * ECONOMY.GOLD_PER_TILE_PER_SEC +
-        f.civCount * ECONOMY.CIV_FACTORY.goldPerSec * f.civGoldMult;
+        productiveTiles * ECONOMY.GOLD_PER_TILE_PER_SEC +
+        activeCiv * ECONOMY.CIV_FACTORY.goldPerSec * f.civGoldMult;
       f.gold += f.goldPerSec * dtSec;
 
       this.recomputeCaps(f);
@@ -536,6 +563,7 @@ export class EconomySystem {
         const gained = next - prev;
         const consumed = f.combatConsumed[k];
         f.stocks[k] = next;
+        f.totalProduced[k] += gained;
         f.netFlowPerSec[k] = dtSec > 0 ? (gained - consumed) / dtSec : 0;
         f.combatConsumed[k] = 0;
       }

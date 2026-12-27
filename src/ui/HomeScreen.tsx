@@ -108,7 +108,7 @@ export function HomeScreen({
       <header className="flex items-center justify-between px-5 py-3.5">
         <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
           <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-          <span>PHASE 3 · OPÉRATIONS INTERARMES</span>
+          <span>V1.0 · ÉDITION COMPLÈTE</span>
         </div>
         <AudioControls settings={audioSettings} onChange={onAudioChange} />
       </header>

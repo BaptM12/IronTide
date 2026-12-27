@@ -85,6 +85,31 @@ export interface AAFlakBurst {
   seed: number;
 }
 
+export interface FrontSpark {
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  createdTick: number;
+  durationTicks: number;
+  kind: 'artillery' | 'smoke';
+}
+
+export interface HistorySample {
+  elapsedSec: number;
+  shares: Record<number, number>;
+  playerProduced: StockTriplet;
+  playerTroopsLost: number;
+  playerEnemyKilled: number;
+}
+
+export interface PlayerStatsSnapshot {
+  totalProduced: StockTriplet;
+  troopsLost: number;
+  enemyKilled: number;
+  encircledTiles: number;
+}
+
 export type EngineSoundEvent =
   | 'spawn'
   | 'attack'
@@ -157,8 +182,14 @@ export interface Faction {
   maxTroops: number;
   troopsPerSec: number;
   tileCount: number;
+  encircledTileCount: number;
   coastalCount: number;
   peakTileCount: number;
+  totalProduced: StockTriplet;
+  totalTroopsLost: number;
+  totalEnemyKilled: number;
+  capitalX: number;
+  capitalY: number;
   /** Economy & buildings (Phase 2 & 4) */
   gold: number;
   goldPerSec: number;
@@ -335,6 +366,8 @@ export interface GameSnapshot {
   playerAttacks: AttackSummary[];
   playerTransports: NavalSummary[];
   feedEvents: GameFeedEvent[];
+  history: HistorySample[];
+  playerStats: PlayerStatsSnapshot | null;
   winnerId: number | null;
   winnerName: string | null;
   playerWon: boolean;
@@ -359,6 +392,7 @@ export interface TileHoverInfo {
   ownerTroops: number;
   ownerTiles: number;
   isCoastal: boolean;
+  isEncircled: boolean;
   buildingType: BuildingTypeId;
   buildingLabel: string | null;
   radarIntel: RadarIntel | null;
